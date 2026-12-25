@@ -48,20 +48,29 @@ object NeuralObjectTools {
             input.putFloat(if(x==px&&y==py)1f else 0f)
         }
         input.rewind()
-        val result=ByteBuffer.allocateDirect(SIDE*SIDE*2*4).order(ByteOrder.nativeOrder())
+        val candidates=BooleanArray(SIDE*SIDE)
         Interpreter(asset(context,"magic_touch.tflite"),Interpreter.Options().setNumThreads(threads())).use{interpreter->
             val inputTensor=interpreter.getInputTensor(0)
             val outputTensor=interpreter.getOutputTensor(0)
             check(inputTensor.dataType()==DataType.FLOAT32&&inputTensor.shape().contentEquals(intArrayOf(1,SIDE,SIDE,4))){"Otomatik seçim modeli uyumsuz."}
-            check(outputTensor.dataType()==DataType.FLOAT32&&outputTensor.shape().contentEquals(intArrayOf(1,SIDE,SIDE,2))){"Otomatik seçim çıktısı uyumsuz."}
+            val channels=outputTensor.shape().last()
+            check(channels in 1..2&&outputTensor.dataType()==DataType.FLOAT32&&outputTensor.shape().contentEquals(intArrayOf(1,SIDE,SIDE,channels))){"Otomatik seçim çıktısı uyumsuz."}
+            val result=ByteBuffer.allocateDirect(SIDE*SIDE*channels*4).order(ByteOrder.nativeOrder())
             interpreter.run(input,result)
-        }
-        result.rewind()
-        val candidates=BooleanArray(SIDE*SIDE)
-        for(y in 0 until SIDE)for(x in 0 until SIDE){
-            val bg=result.float;val fg=result.float
-            // fg > bg is equivalent to foreground softmax probability > 0.5.
-            candidates[y*SIDE+x]=x in ox until ox+sw&&y in oy until oy+sh&&fg.isFinite()&&bg.isFinite()&&fg>bg
+            result.rewind()
+            // The distributed MagicTouch graph returns a single confidence channel.
+            // Also accept the two-logit shape described in the model card.
+            val scores=FloatArray(SIDE*SIDE)
+            for(i in scores.indices){
+                val first=result.float
+                scores[i]=if(channels==2)result.float-first else first
+            }
+            val probability=channels==1&&scores.all{it.isFinite()&&it>=-0.001f&&it<=1.001f}
+            val threshold=if(probability).5f else 0f
+            for(y in 0 until SIDE)for(x in 0 until SIDE){
+                val i=y*SIDE+x
+                candidates[i]=x in ox until ox+sw&&y in oy until oy+sh&&scores[i].isFinite()&&scores[i]>threshold
+            }
         }
         val component=SelectionMask.component(candidates,SIDE,SIDE,px,py,7)
         val crop=BooleanArray(sw*sh){i->component[(i/sw+oy)*SIDE+i%sw+ox]}

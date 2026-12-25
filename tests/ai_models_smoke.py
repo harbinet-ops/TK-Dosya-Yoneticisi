@@ -17,7 +17,7 @@ seg = Interpreter(model_path=str(models/"magic_touch.tflite"),num_threads=2)
 seg.allocate_tensors()
 inp, out = seg.get_input_details()[0], seg.get_output_details()[0]
 assert tuple(inp["shape"]) == (1,512,512,4) and inp["dtype"] == np.float32, inp
-assert tuple(out["shape"]) == (1,512,512,2) and out["dtype"] == np.float32, out
+assert tuple(out["shape"]) in ((1,512,512,1),(1,512,512,2)) and out["dtype"] == np.float32, out
 data = np.zeros((1,side,side,4),dtype=np.float32)
 data[0,:,:,:3]=rgb.astype(np.float32)/255
 data[0,260,260,3]=1
@@ -25,7 +25,13 @@ seg.set_tensor(inp["index"],data)
 seg.invoke()
 logits=seg.get_tensor(out["index"])
 assert np.isfinite(logits).all() and float(logits.std())>0
-positive=logits[0,:,:,1]>logits[0,:,:,0]
+def get_foreground(logits):
+    scores=logits[0,:,:,1]-logits[0,:,:,0] if logits.shape[-1]==2 else logits[0,:,:,0]
+    probability=logits.shape[-1]==1 and scores.min()>=-.001 and scores.max()<=1.001
+    threshold=.5 if probability else 0
+    print("MagicTouch actual confidence range",float(scores.min()),float(scores.max()),"threshold",threshold,flush=True)
+    return scores>threshold
+positive=get_foreground(logits)
 print("PASS: MagicTouch exact graph CPU inference; foreground pixels",int(positive.sum()),"tap selected",bool(positive[260,260]),flush=True)
 options=ort.SessionOptions()
 options.intra_op_num_threads=2
@@ -57,13 +63,14 @@ data[0,tapy,tapx,3]=1.0
 seg.set_tensor(inp["index"],data)
 seg.invoke()
 logits=seg.get_tensor(out["index"])
-foreground=logits[0,:,:,1]>logits[0,:,:,0]
+foreground=get_foreground(logits)
 foreground[:oy,:]=False;foreground[oy+sh:,:]=False
 foreground[:,:ox]=False;foreground[:,ox+sw:]=False
 ys,xs=np.nonzero(foreground)
 assert len(xs)>0,"No object predicted on real photograph"
 distance=(xs-tapx)**2+(ys-tapy)**2
 nearest=int(distance.argmin())
+print("Real-photo selection tap distance",int(distance[nearest]),"foreground pixels",len(xs),"tap confidence",logits[0,tapy,tapx].tolist(),flush=True)
 assert distance[nearest]<=49,"No foreground near the tapped point"
 q=deque([(int(ys[nearest]),int(xs[nearest]))])
 selected=np.zeros_like(foreground)
