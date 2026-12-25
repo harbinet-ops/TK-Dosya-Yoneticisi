@@ -346,6 +346,7 @@ private fun TKApp(requestPage:String) {
                                 DropdownMenuItem(text={Text("Cihaz bilgileri")},onClick={menu=false;changePage("Cihaz bilgileri")})
                                 DropdownMenuItem(text={Text("Depolama analizi")},onClick={menu=false;changePage("Analiz")})
                                 DropdownMenuItem(text={Text("Dosyaları aktar")},leadingIcon={Icon(Icons.Default.Share,null)},onClick={menu=false;changePage("Dosyalar");toast("Aktarmak istediğin dosyaya basılı tut; seçtikten sonra menüden Dosyaları aktar'a bas.")})
+                                DropdownMenuItem(text={Text("Ayarlar")},leadingIcon={Icon(Icons.Default.Settings,null)},onClick={menu=false;changePage("Ayarlar")})
                                 DropdownMenuItem(text={Text("FTP")},leadingIcon={Icon(Icons.Default.Wifi,null)},onClick={menu=false;changePage("FTP")})
                                 DropdownMenuItem(text={Text("Gelişmiş erişim")},onClick={menu=false;advancedPath="";changePage("Gelişmiş erişim")})
                             }
@@ -353,7 +354,7 @@ private fun TKApp(requestPage:String) {
                     })
             },
             bottomBar={ if(photo==null) NavigationBar {
-                listOf("Ana sayfa" to Icons.Default.Home,"Dosyalar" to Icons.Default.Folder,"Ayarlar" to Icons.Default.Settings).forEach { (label,icon) ->
+                listOf("Ana sayfa" to Icons.Default.Home,"Dosyalar" to Icons.Default.Folder).forEach { (label,icon) ->
                     NavigationBarItem(selected=page==label,onClick={changePage(label)},icon={Icon(icon,null)},label={Text(label,maxLines=1)},enabled=!busy)
                 }
             } }

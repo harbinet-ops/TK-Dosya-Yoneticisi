@@ -1,0 +1,19 @@
+TK Galeri - Third party model notices
+
+MI-GAN: A Simple Baseline for Image Inpainting on Mobile Devices (ICCV 2023).
+Andranik Sargsyan, Shant Navasardyan, Xingqian Xu, Humphrey Shi.
+Copyright 2024 Picsart AI Research (PAIR). MIT-licensed weights.
+https://github.com/Picsart-AI-Research/MI-GAN/blob/main/LICENSE-WEIGHTS
+ONNX export: https://huggingface.co/andraniksargsyan/migan
+Unmodified migan_pipeline_v2.onnx, revision 406830d0fa60666da0071c342ad2fbc8f30c5c64.
+See MI-GAN-MIT.txt.
+
+MediaPipe MagicTouch, Valentin Bazarevsky and Ben Hahn (Google, 2023).
+Apache License, Version 2.0. Unmodified 512x512 MagicTouch model.
+https://storage.googleapis.com/mediapipe-assets/Model%20Card%20MagicTouch.pdf
+https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite
+For ordinary photo editing, not for surveillance or identity recognition. See Apache-2.0.txt.
+
+Inference engines: ONNX Runtime (Microsoft, MIT); Google LiteRT (Apache 2.0).
+https://github.com/microsoft/onnxruntime/blob/main/LICENSE
+https://github.com/google-ai-edge/LiteRT/blob/main/LICENSE

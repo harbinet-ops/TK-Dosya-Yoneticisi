@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['app/**', '*.gradle.kts', 'gradle.properties', 'tests/**', '.github/workflows/android.yml']
+    paths: ['app/**', '*.gradle.kts', 'gradle.properties', 'tests/**', 'scripts/**', '.github/workflows/android.yml']
 permissions:
   contents: read
 concurrency:
@@ -24,6 +24,24 @@ jobs:
           gradle-version: '8.9'
       - name: Test core without emulator
         run: bash tests/run.sh
+      - name: Fetch verified offline AI models
+        run: bash scripts/fetch_ai_models.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run actual neural model inference (CPU, no emulator)
+        run: |
+          python -m pip install --disable-pip-version-check numpy==1.26.4 onnxruntime==1.23.2 tflite-runtime==2.14.0 Pillow==11.3.0
+          curl --fail --silent --show-error --location --retry 3 https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/coffee.png -o /tmp/tk-ai-coffee.png
+          echo "cc02f8ca188b167c775a7101b5d767d1e71792cf762c33d6fa15a4599b5a8de7  /tmp/tk-ai-coffee.png" | sha256sum --check
+          python tests/ai_models_smoke.py
+      - name: Upload public test-photo comparison
+        uses: actions/upload-artifact@v4
+        with:
+          name: TK-Galeri-Build-5-model-karsilastirma
+          path: /tmp/tk-ai-comparison.png
+          if-no-files-found: error
+          retention-days: 5
       - name: Build and lint
         run: |
           gradle --no-daemon :app:assembleDebug :app:lintDebug || {
@@ -33,7 +51,7 @@ jobs:
       - name: Upload test APK (not a release)
         uses: actions/upload-artifact@v4
         with:
-          name: TK-Dosya-Yoneticisi-1.0.0-Build-4-test
+          name: TK-Dosya-Yoneticisi-1.0.0-Build-5-test
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 5
       - name: Signed APK (only if permanent key configured)

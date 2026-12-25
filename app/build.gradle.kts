@@ -10,7 +10,7 @@ android {
         applicationId = "com.tk.dosyoneticisi"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
+        versionCode = 5
         versionName = "1.0.0"
     }
     val signingPath = System.getenv("TK_KEYSTORE_PATH")
@@ -26,6 +26,7 @@ android {
         buildTypes.getByName("release").signingConfig = signingConfigs.getByName("permanent")
     }
     buildFeatures { compose = true; aidl = true }
+    androidResources { noCompress += listOf("onnx", "tflite") }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -52,4 +53,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
     implementation("commons-net:commons-net:3.11.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    implementation("com.google.ai.edge.litert:litert:1.4.1")
+    implementation("com.google.ai.edge.litert:litert-api:1.4.1")
 }

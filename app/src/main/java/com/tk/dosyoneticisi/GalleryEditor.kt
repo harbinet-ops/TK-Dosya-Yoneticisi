@@ -65,6 +65,16 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit){
     var skyPreview by remember{mutableStateOf<Pair<SkyRequest,Bitmap>?>(null)}
     var skyError by remember{mutableStateOf<String?>(null)}
     val marks=remember{mutableStateListOf<BrushMark>()}
+    var selectionMode by remember{mutableStateOf("Otomatik")}
+    var objectSelection by remember(file.path){mutableStateOf<BooleanArray?>(null)}
+    var selectionOverlay by remember(file.path){mutableStateOf<Bitmap?>(null)}
+    var selectionCount by remember{mutableIntStateOf(0)}
+    var edgeMargin by remember{mutableIntStateOf(8)}
+    var showEdge by remember{mutableStateOf(false)}
+    var objectBefore by remember(file.path){mutableStateOf<Bitmap?>(null)}
+    var showObjectBefore by remember{mutableStateOf(false)}
+    var jobLabel by remember{mutableStateOf("")}
+    val objectMarks=remember{mutableStateListOf<BrushMark>()}
     val skyRequest=if(tool=="Gökyüzü")bitmap?.let{SkyRequest(it,skyStyle,strength,marks.toList())}else null
     val preview=skyPreview?.takeIf{it.first==skyRequest}?.second
     LaunchedEffect(skyRequest){
@@ -81,6 +91,65 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit){
         try{val decoded=withContext(Dispatchers.IO){GalleryEffects.decode(file)};bitmap=decoded;original=decoded;if(decoded==null)message="Resim açılamadı"}
         catch(e:Exception){message=e.message?:"Resim açılamadı"}
     }
+    fun clearObjectSelection(){
+        objectSelection=null;selectionOverlay=null;selectionCount=0;objectMarks.clear();showObjectBefore=false
+    }
+    fun updateSelection(label:String,work:(Bitmap,BooleanArray?)->BooleanArray){
+        val source=bitmap?:return
+        if(busy)return
+        val before=objectSelection
+        busy=true;jobLabel=label;message=null;showObjectBefore=false
+        scope.launch{
+            try{
+                val result=withContext(Dispatchers.Default){
+                    val mask=work(source,before)
+                    val count=SelectionMask.count(mask)
+                    Triple(mask,count,NeuralObjectTools.overlay(mask,source.width,source.height))
+                }
+                objectSelection=if(result.second>0)result.first else null
+                selectionCount=result.second;selectionOverlay=result.third
+            }catch(e:CancellationException){throw e}
+            catch(e:Throwable){message=when(e){
+                is OutOfMemoryError->"Telefon belleği otomatik seçim için yetersiz. Daha küçük bir fotoğraf deneyin."
+                is LinkageError->"Otomatik seçim motoru bu cihazda yüklenemedi. Fırçayla seçim yapabilirsiniz."
+                else->e.message?:"Otomatik seçim tamamlanamadı."
+            }}
+            finally{objectMarks.clear();marking=false;busy=false;jobLabel=""}
+        }
+    }
+    fun autoSelect(x:Float,y:Float){
+        updateSelection("Nesne seçiliyor…"){source,before->
+            SelectionMask.merge(before,NeuralObjectTools.select(context,source,x,y),false)
+        }
+    }
+    fun finishBrush(){
+        if(objectMarks.isEmpty()||busy)return
+        val stroke=objectMarks.toList()
+        val erase=selectionMode=="Silgi"
+        updateSelection("Seçim güncelleniyor…"){source,before->
+            SelectionMask.merge(before,GalleryEffects.mask(source.width,source.height,stroke),erase)
+        }
+    }
+    fun removeObject(){
+        val source=bitmap?:return
+        val target=objectSelection?:return
+        if(busy)return
+        val margin=edgeMargin
+        busy=true;jobLabel="Yapay zekâ arka planı yeniden oluşturuyor…";message=null;showObjectBefore=false
+        scope.launch{
+            try{
+                val result=withContext(Dispatchers.Default){NeuralObjectTools.remove(context,source,target,margin)}
+                history=(history+source).takeLast(3);objectBefore=source
+                bitmap=result;clearObjectSelection()
+            }catch(e:CancellationException){throw e}
+            catch(e:Throwable){message=when(e){
+                is OutOfMemoryError->"Yeterli bellek yok. Nesneyi daha küçük parçalar halinde seçin."
+                is LinkageError->"Yapay zekâ motoru bu cihazda yüklenemedi."
+                else->e.message?:"Yapay zekâ işlemi başarısız."
+            }}
+            finally{busy=false;jobLabel=""}
+        }
+    }
     fun edit(work:suspend (Bitmap)->Bitmap){
         val source=bitmap?:return
         if(busy)return
@@ -89,7 +158,7 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit){
             try{
                 val result=withContext(Dispatchers.Default){work(source)}
                 history=(history+source).takeLast(3)
-                bitmap=result;marks.clear()
+                bitmap=result;marks.clear();clearObjectSelection();objectBefore=null
             }catch(e:CancellationException){throw e}
             catch(e:Throwable){message=if(e is OutOfMemoryError)"Telefon belleği bu resim için yetersiz." else e.message?:"Düzenleme başarısız"}
             finally{busy=false}
@@ -119,10 +188,10 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit){
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize()){
                 TopAppBar(title={Text("TK Fotoğraf Düzenleyici",maxLines=1)},navigationIcon={IconButton(onClick=onClose,enabled=!busy){Icon(Icons.Default.ArrowBack,"Fotoğrafa dön")}},actions={
-                    IconButton(enabled=history.isNotEmpty()&&!busy,onClick={bitmap=history.last();history=history.dropLast(1);marks.clear()}){Icon(Icons.Default.Undo,"Geri al")}
+                    IconButton(enabled=history.isNotEmpty()&&!busy,onClick={bitmap=history.last();history=history.dropLast(1);marks.clear();clearObjectSelection();objectBefore=null}){Icon(Icons.Default.Undo,"Geri al")}
                 })
                 Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF171B23)),contentAlignment=Alignment.Center){
-                    val b=if(tool=="Gökyüzü"&&!showOriginalSky&&!marking)preview?:bitmap else bitmap
+                    val b=when {tool=="Nesne kaldır"&&showObjectBefore->objectBefore?:bitmap;tool=="Gökyüzü"&&!showOriginalSky&&!marking->preview?:bitmap;else->bitmap}
                     if(b==null)Text(message?:"Fotoğraf yükleniyor…",color=Color.White)
                     else BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
                         val ratio=b.width.toFloat()/b.height
@@ -130,7 +199,38 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit){
                         val h=w/ratio
                         Box(Modifier.size(w,h)){
                             Image(b.asImageBitmap(),file.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                            if(tool=="Nesne kaldır"||tool=="Gökyüzü"){
+                            if(tool=="Nesne kaldır"){
+                                if(!showObjectBefore)selectionOverlay?.let{overlay->
+                                    Image(overlay.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.FillBounds)
+                                }
+                                Canvas(Modifier.fillMaxSize()
+                                    .pointerInput(selectionMode,radius,bitmap,busy){
+                                        if(!busy&&selectionMode!="Otomatik")detectDragGestures(onDragStart={p->
+                                            showObjectBefore=false;marking=true;objectMarks.clear()
+                                            objectMarks.add(BrushMark((p.x/size.width).coerceIn(0f,1f),(p.y/size.height).coerceIn(0f,1f),radius,true))
+                                        },onDragEnd={marking=false;finishBrush()},onDragCancel={marking=false;if(!busy)objectMarks.clear()}){change,_->
+                                            change.consume();val p=change.position
+                                            objectMarks.add(BrushMark((p.x/size.width).coerceIn(0f,1f),(p.y/size.height).coerceIn(0f,1f),radius,false))
+                                        }
+                                    }
+                                    .pointerInput(selectionMode,radius,bitmap,busy){
+                                        if(!busy)detectTapGestures{p->
+                                            val x=(p.x/size.width).coerceIn(0f,1f);val y=(p.y/size.height).coerceIn(0f,1f)
+                                            if(selectionMode=="Otomatik")autoSelect(x,y)
+                                            else{showObjectBefore=false;objectMarks.clear();objectMarks.add(BrushMark(x,y,radius,true));finishBrush()}
+                                        }
+                                    }){
+                                    val color=if(selectionMode=="Silgi")Color(0xBBFFC56D) else Color(0x9979AEFF)
+                                    var last:BrushMark?=null
+                                    for(mark in objectMarks){
+                                        val pos=Offset(mark.x*size.width,mark.y*size.height);val r=mark.radius*min(size.width,size.height)
+                                        val prev=last
+                                        if(prev!=null&&!mark.start)drawLine(color,Offset(prev.x*size.width,prev.y*size.height),pos,2*r,StrokeCap.Round)
+                                        else drawCircle(color,r,pos)
+                                        last=mark
+                                    }
+                                }
+                            }else if(tool=="Gökyüzü"){
                                 val brush=radius
                                 Canvas(Modifier.fillMaxSize()
                                     .pointerInput(tool,brush,bitmap){detectDragGestures(onDragStart={p->
@@ -164,7 +264,10 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit){
                             }
                         }
                     }
-                    if(busy) CircularProgressIndicator()
+                    if(busy) Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xD9212C3C)).padding(16.dp)){
+                        CircularProgressIndicator(color=Color(0xFF91C5FF))
+                        if(jobLabel.isNotEmpty())Text(jobLabel,color=Color.White,modifier=Modifier.padding(top=12.dp),textAlign=TextAlign.Center)
+                    }
                 }
                 if(message!=null)Text(message!!,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
                 Column(Modifier.fillMaxWidth().heightIn(max=280.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -175,7 +278,7 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit){
                             val active=tool==t
                             Column(Modifier.width(76.dp).clip(RoundedCornerShape(14.dp))
                                 .background(if(active)MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                .clickable(enabled=!busy){tool=if(active)"Görüntüle" else t;marks.clear();marking=false;message=null;showOriginalSky=false}
+                                .clickable(enabled=!busy){tool=if(active)"Görüntüle" else t;marks.clear();clearObjectSelection();objectBefore=null;marking=false;message=null;showOriginalSky=false}
                                 .padding(vertical=9.dp,horizontal=3.dp),horizontalAlignment=Alignment.CenterHorizontally){
                                 Icon(icon,t,tint=if(active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,modifier=Modifier.size(25.dp))
                                 Text(t,style=MaterialTheme.typography.labelSmall,textAlign=TextAlign.Center,maxLines=2)
@@ -209,9 +312,34 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit){
                             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedButton(enabled=!busy,onClick={edit{GalleryEffects.adjust(it,.02f,1.05f,.95f,.7f)}}){Text("Sıcak")};OutlinedButton(enabled=!busy,onClick={edit{GalleryEffects.adjust(it,.02f,1.1f,1f,-.65f)}}){Text("Soğuk")}}
                         }
                         "Nesne kaldır"->{
-                            Text("Nesneyi kenarlarıyla birlikte boyayın. Doku onarımı çevredeki gerçek görüntü parçalarını kullanır; küçük alanları ayrı ayrı silmek daha iyi sonuç verir.")
-                            Text("Fırça boyutu");Slider(radius,{radius=it},valueRange=.008f.. .14f,enabled=!busy)
-                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Button(enabled=marks.isNotEmpty()&&!busy,onClick={val selection=marks.toList();edit{GalleryEffects.erase(it,selection)}}){Text("Nesne kaldır")};OutlinedButton(enabled=!busy,onClick={marks.clear()}){Text("Maskeyi temizle")}}
+                            Text("Yapay zekâ ile nesne kaldır",style=MaterialTheme.typography.titleMedium)
+                            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                listOf("Otomatik" to Icons.Default.TouchApp,"Fırça" to Icons.Default.Brush,"Silgi" to Icons.Default.Backspace).forEach{(label,icon)->
+                                    FilterChip(selected=selectionMode==label,enabled=!busy,onClick={selectionMode=label;showObjectBefore=false;message=null},label={Text(label)},leadingIcon={Icon(icon,null,Modifier.size(18.dp))})
+                                }
+                            }
+                            Text(when(selectionMode){
+                                "Otomatik"->"Nesnenin ortasına dokunun. Birden fazla nesne de seçebilirsiniz."
+                                "Fırça"->"Eksik kalan yerleri boyayıp seçime ekleyin."
+                                else->"Fazla seçilen yerlerin üzerinden geçin."
+                            },style=MaterialTheme.typography.bodySmall)
+                            if(selectionMode!="Otomatik"){
+                                Text("Fırça boyutu",style=MaterialTheme.typography.labelSmall)
+                                Slider(radius,{radius=it},valueRange=.004f.. .14f,enabled=!busy)
+                            }
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
+                                Button(enabled=selectionCount>0&&!busy,onClick={removeObject()},modifier=Modifier.weight(1f)){
+                                    Icon(Icons.Default.AutoFixHigh,null);Spacer(Modifier.width(6.dp));Text("AI ile kaldır")
+                                }
+                                IconButton(enabled=selectionCount>0&&!busy,onClick={clearObjectSelection();message=null}){Icon(Icons.Default.Close,"Seçimi temizle")}
+                                IconButton(enabled=!busy,onClick={showEdge=!showEdge}){Icon(Icons.Default.Tune,"Kenar payı")}
+                            }
+                            if(showEdge){
+                                Text("Kenar payı: $edgeMargin px",style=MaterialTheme.typography.labelSmall)
+                                Slider(edgeMargin.toFloat(),{edgeMargin=it.toInt()},valueRange=0f..24f,steps=23,enabled=!busy)
+                            }
+                            if(objectBefore!=null)FilterChip(selected=showObjectBefore,enabled=!busy,onClick={showObjectBefore=!showObjectBefore},label={Text(if(showObjectBefore)"Önce (orijinal)" else "Sonra (AI sonucu)")})
+                            if(selectionCount>0)Text("Mavi alan kaldırılacak. Gerekirse fırça veya silgiyle düzeltin.",style=MaterialTheme.typography.labelSmall)
                         }
                         "AI Arka plan"->{
                             Text("Cihaz içi portre modeli insanı arka plandan ayırır. İnsan olmayan fotoğraflarda sonuç güvenilir değildir. Şeffaf PNG kaydedilir.")
@@ -244,7 +372,7 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit){
                 }
                 HorizontalDivider()
                 Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    OutlinedButton(enabled=!busy&&original!=null,onClick={bitmap=original;history=emptyList();marks.clear();png=false}){Text("Sıfırla")}
+                    OutlinedButton(enabled=!busy&&original!=null,onClick={bitmap=original;history=emptyList();marks.clear();clearObjectSelection();objectBefore=null;png=false}){Text("Sıfırla")}
                     FilterChip(selected=png,onClick={png=!png},enabled=!busy,label={Text(if(png)"PNG" else "JPG")})
                     Button(enabled=bitmap!=null&&!busy,onClick={save()},modifier=Modifier.weight(1f)){Text("Kopya kaydet")}
                 }
