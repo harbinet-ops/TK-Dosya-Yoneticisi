@@ -84,3 +84,12 @@ Shizuku API (MIT), libadb-android 3.1.1 (Apache-2.0 veya GPL-3.0-or-later; bağ�
 ## İlk yayın için release adayı
 
 `Release candidate (no publication)` iş akışı, hiçbir gizli anahtarı GitHub'a aktarmadan release APK oluşturur, release lint ve 16 KB ZIP hizalamasını denetler. Paket yalnız özel Actions artifact olarak hazırlanır. Sahibi aynı uygulamaya ait kalıcı anahtarla çevrimdışı imzalayabilir; SHA-256 sertifika parmak izi ve APK imzası doğrulanmalıdır. Anahtar/parolalar kaynak depoya eklenmez. GitHub Release veya mağaza yayını otomatik yapılmaz. Sonraki otomatik imzalı derlemeler mevcut Android APK iş akışındaki dört Actions Secrets değeriyle yetkilendirilebilir.
+
+
+## Build 6 — iki işlemci seçeneği ve güncelleme
+
+- Tek yayın, aynı uygulama kimliği, sürüm kodu ve kalıcı imza. **ARM64** APK yalnız 64 bit ARM (arm64-v8a) Android cihazlar; **Universal** APK arm64-v8a / armeabi-v7a / x86 / x86_64 içindir. Her ikisi de Android 8+ gerektirir.
+- Release candidate iş akışı iki imzasız APK oluşturur, yerel modelleri, işlemci mimarilerini, release lint ve ZIP hizalamasını kontrol eder; yayınlamaz.
+- Yayın sahibi iki APK ile beraber `update.json` dosyasını aynı GitHub Release'e yükler. Etiket örneği `v1.0.0`; dosya adları değişmemelidir. JSON gizli imza anahtarını içermez.
+- Uygulama açılışta en çok günde bir kere (ayarlardan kapatılabilir) veya menüden elle, herkese erişilebilir GitHub Latest Release içindeki update.json dosyasını HTTPS ile kontrol eder. Kurulu sürüm kodundan yüksekse cihazın desteklediği ABI'ye göre ARM64 ya da Universal dosyasını seçer. Kullanıcı indirmeyi onaylar, Android normal yükleyicisi imza ve kurulum denetimi yapar. Arka planda gizli kurulum yapılmaz.
+- GitHub deposu özel kaldığında halka açık güncelleme kontrolü çalışmaz; depo erişim anahtarı APK içine gömülmez. Yayını ve erişim seçimini yalnız sahibi yapar.
