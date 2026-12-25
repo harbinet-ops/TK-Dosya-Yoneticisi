@@ -80,3 +80,7 @@ Shizuku API (MIT), libadb-android 3.1.1 (Apache-2.0 veya GPL-3.0-or-later; bağ�
 - Her iki açık ağırlık değişmeden APK'ya gömülür (34.3 MB toplam model dosyaları, ayrıca ONNX Runtime ve LiteRT). Derleme resmi, sabitlenmiş kaynaklardan SHA-256 doğrulaması ile indirir. Telefon kullanımında internet, API anahtarı, bulut veya ücretli servis yoktur; fotoğraflar yerelde işlenir. APK boyutu ve CPU/bellek kullanımı artar. Aygıt uyumluluğu ve fotoğraf kalitesi fiziksel cihaz denemesi gerektirir.
 - Geliştirme öncesi `bash scripts/fetch_ai_models.sh` çalıştırın. Modeller sürüm kontrolüne katılmaz; CI her temiz derlemede doğrular. Model lisansları APK içinde `assets/licenses/` dizininde. Yerel CPU gerçek model duman testi `tests/ai_models_smoke.py` (Python 3.11, NumPy 1.26.4, onnxruntime 1.23.2, tflite-runtime 2.14.0). Android APK + lint ayrıca çalışır, emülatör ve otomatik Release yoktur.
 - Ayarlar alt gezinme çubuğundan sağ üst menüye taşındı.
+
+## İlk yayın için release adayı
+
+`Release candidate (no publication)` iş akışı, hiçbir gizli anahtarı GitHub'a aktarmadan release APK oluşturur, release lint ve 16 KB ZIP hizalamasını denetler. Paket yalnız özel Actions artifact olarak hazırlanır. Sahibi aynı uygulamaya ait kalıcı anahtarla çevrimdışı imzalayabilir; SHA-256 sertifika parmak izi ve APK imzası doğrulanmalıdır. Anahtar/parolalar kaynak depoya eklenmez. GitHub Release veya mağaza yayını otomatik yapılmaz. Sonraki otomatik imzalı derlemeler mevcut Android APK iş akışındaki dört Actions Secrets değeriyle yetkilendirilebilir.
