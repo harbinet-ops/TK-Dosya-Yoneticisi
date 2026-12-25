@@ -311,6 +311,62 @@ private fun TKApp(requestPage:String) {
         selected=selected+f
         menu=true
     }
+    // Refresh the visible file view when external apps create, move, finish writing or delete files.
+    // Batch related OS notifications so a download does not restart the scan for every change.
+    DisposableEffect(permission,page,current,roots) {
+        val changes=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        val visiblePage=permission && page in listOf("Dosyalar","Arama","Favoriler","Galeri")
+        val watchers=mutableListOf<FileObserver>()
+        var observer:android.database.ContentObserver?=null
+        var refreshJob:Job?=null
+        if(visiblePage) {
+            val targets=if(page=="Dosyalar") listOf(current) else
+                (listOf(current)+roots.flatMap{root->listOf(root,File(root,"Download"),File(root,"Downloads"))})
+            val mask=FileObserver.CREATE or FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or
+                FileObserver.MOVED_FROM or FileObserver.DELETE or FileObserver.DELETE_SELF or FileObserver.MOVE_SELF
+            targets.distinct().filter{it.isDirectory}.forEach{folder->
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    val watcher=object:FileObserver(folder.absolutePath,mask) {
+                        override fun onEvent(event:Int,path:String?) {
+                            changes.trySend(Unit)
+                        }
+                    }
+                    watcher.startWatching()
+                    watchers.add(watcher)
+                }
+            }
+            if(page!="Dosyalar") {
+                // Indexed changes also cover downloads and media outside the standard download folder.
+                val mediaObserver=object:android.database.ContentObserver(Handler(Looper.getMainLooper())) {
+                    override fun onChange(selfChange:Boolean) {
+                        changes.trySend(Unit)
+                    }
+                }
+                observer=mediaObserver
+                runCatching {
+                    context.contentResolver.registerContentObserver(android.provider.MediaStore.Files.getContentUri("external"),true,mediaObserver)
+                }
+                if(Build.VERSION.SDK_INT>=29)runCatching {
+                    context.contentResolver.registerContentObserver(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,true,mediaObserver)
+                }
+            }
+            refreshJob=scope.launch {
+                while(isActive) {
+                    changes.receive()
+                    delay(750)
+                    while(changes.tryReceive().isSuccess) { /* coalesce notifications */ }
+                    if(!busy)refresh++
+                }
+            }
+        }
+        onDispose {
+            refreshJob?.cancel()
+            changes.close()
+            watchers.forEach{it.stopWatching()}
+            observer?.let{runCatching{context.contentResolver.unregisterContentObserver(it)}}
+        }
+    }
     LaunchedEffect(permission,page,current,hidden,query,category,refresh) {
         roots=DeviceStorage.roots(context)
         scanError=null; visited=0
