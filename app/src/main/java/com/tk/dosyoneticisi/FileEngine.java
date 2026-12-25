@@ -31,6 +31,10 @@ public final class FileEngine {
             throw new IOException("Android tarafından korunan klasör");
         return f;
     }
+    private void ensureMutable(File f) throws IOException {
+        if (f.equals(root) || f.equals(new File(root,"Android")))
+            throw new IOException("Depolama kökü veya korumalı üst klasör değiştirilemez");
+    }
     private static String validName(String name) throws IOException {
         if (name == null || name.trim().isEmpty() || name.equals(".") || name.equals("..") ||
             name.contains("/") || name.contains("\\") || name.indexOf(0) >= 0 || name.equals(TRASH))
@@ -92,7 +96,7 @@ public final class FileEngine {
     }
     public File rename(File src, String name) throws IOException {
         File s = visible(src);
-        if (s.equals(root)) throw new IOException("Depolama kökü değiştirilemez");
+        ensureMutable(s);
         File d = destination(s.getParentFile(), name);
         return Files.move(s.toPath(), d.toPath()).toFile();
     }
@@ -116,7 +120,8 @@ public final class FileEngine {
     }
     public File move(File src, File dir) throws IOException {
         File s = visible(src), d = destination(dir,s.getName());
-        if (s.equals(root) || within(d,s)) throw new IOException("Geçersiz taşıma");
+        ensureMutable(s);
+        if (within(d,s)) throw new IOException("Geçersiz taşıma");
         // Atomic same-volume move only: never silently copy and delete source.
         return Files.move(s.toPath(),d.toPath(),StandardCopyOption.ATOMIC_MOVE).toFile();
     }
@@ -142,7 +147,7 @@ public final class FileEngine {
     }
     public TrashItem trash(File src) throws IOException {
         File s=visible(src);
-        if(s.equals(root)) throw new IOException("Depolama kökü silinemez");
+        ensureMutable(s);
         File dir=Files.createDirectory(new File(trashDir(),UUID.randomUUID().toString()).toPath()).toFile();
         TrashItem item=new TrashItem(dir,s,System.currentTimeMillis());
         try {

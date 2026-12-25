@@ -39,6 +39,8 @@ class FileEngineTest {
             denied(()->e.unzip(bad,root,"bad-out"));
             check(!new File(root,"bad-out").exists(),"no partial extraction");
             denied(()->e.mkdir(root,"../bad"));
+            File androidFolder=e.mkdir(root,"Android");
+            denied(()->e.trash(androidFolder));
             System.out.println("PASS: search, hidden files, ZIP roundtrip, copy, trash, restore, purge, traversal rejection.");
         } finally {
             try(java.util.stream.Stream<Path> paths=Files.walk(root.toPath())) {

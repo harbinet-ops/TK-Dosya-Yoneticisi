@@ -8,7 +8,7 @@ import android.content.pm.ShortcutManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.graphics.drawable.Icon
+import android.graphics.drawable.Icon as AndroidIcon
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
@@ -368,7 +368,7 @@ private fun TKApp(requestPage:String) {
                                 val mgr=context.getSystemService(ShortcutManager::class.java)
                                 if(mgr.isRequestPinShortcutSupported) {
                                     val shortcut=ShortcutInfo.Builder(context,"tk-gallery").setShortLabel("TK Galeri")
-                                        .setIcon(Icon.createWithResource(context,R.drawable.ic_tk_gallery))
+                                        .setIcon(AndroidIcon.createWithResource(context,R.drawable.ic_tk_gallery))
                                         .setIntent(Intent(context,MainActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra("page","gallery")).build()
                                     mgr.requestPinShortcut(shortcut,null)
                                 } else toast("Ana ekran kısayolu desteklenmiyor")
@@ -480,8 +480,9 @@ private fun TKApp(requestPage:String) {
 @Composable
 private fun FileThumb(file:File,enabled:Boolean,modifier:Modifier=Modifier) {
     val k=kind(file)
-    val bitmap by produceState<Bitmap?>(null,file.path,file.lastModified(),enabled) {
-        value=if(enabled && file.isFile && ext(file) in imageExt) withContext(Dispatchers.IO) { decodeSample(file,256) } else null
+    var bitmap by remember(file.path,file.lastModified(),enabled) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(file.path,file.lastModified(),enabled) {
+        bitmap=if(enabled && file.isFile && ext(file) in imageExt) withContext(Dispatchers.IO) { decodeSample(file,256) } else null
     }
     Box(modifier.clip(RoundedCornerShape(10.dp)).background(k.color.copy(alpha=.10f)),contentAlignment=Alignment.Center) {
         if(bitmap!=null) Image(bitmap!!.asImageBitmap(),file.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
@@ -504,7 +505,8 @@ private fun decodeSample(file:File,max:Int):Bitmap? = runCatching {
 private fun PhotoViewer(file:File,onClose:()->Unit,onSaved:()->Unit,onShare:()->Unit) {
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
-    val original by produceState<Bitmap?>(null,file.path){ value=withContext(Dispatchers.IO){decodeSample(file,2048)} }
+    var original by remember(file.path) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(file.path) { original=withContext(Dispatchers.IO){decodeSample(file,2048)} }
     var rotation by remember(file){mutableFloatStateOf(0f)}
     var flip by remember(file){mutableStateOf(false)}
     var zoom by remember(file){mutableFloatStateOf(1f)}
