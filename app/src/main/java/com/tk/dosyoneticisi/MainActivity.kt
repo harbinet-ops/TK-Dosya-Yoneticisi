@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -162,6 +163,52 @@ private fun TKApp(requestPage:String) {
     val scope=rememberCoroutineScope()
     val snackbar=remember { SnackbarHostState() }
     fun toast(message:String) { scope.launch { snackbar.showSnackbar(message) } }
+    var pendingApk by rememberSaveable { mutableStateOf<String?>(null) }
+    var installPermissionPrompt by rememberSaveable { mutableStateOf(false) }
+    fun launchApk(f:File) {
+        if(busy)return
+        busy=true
+        scope.launch {
+            try {
+                val uri=withContext(Dispatchers.IO){ApkInstall.prepare(context,f)}
+                try { context.startActivity(ApkInstall.intent(context,uri)) }
+                catch(_:ActivityNotFoundException) { context.startActivity(ApkInstall.intent(context,uri,true)) }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){error="APK açılamadı: "+(e.message ?: "Android paket yükleyicisi kullanılamıyor.")}
+            finally { busy=false }
+        }
+    }
+    val apkPermissionLauncher=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){
+        val f=pendingApk?.let(::File)
+        pendingApk=null
+        installPermissionPrompt=false
+        if(f!=null){
+            if(context.packageManager.canRequestPackageInstalls())launchApk(f)
+            else toast("Kurulum izni verilmedi. APK kurulmadı.")
+        }
+    }
+    fun installApk(f:File){
+        if(busy)return
+        if(context.packageManager.canRequestPackageInstalls())launchApk(f)
+        else { pendingApk=f.absolutePath;installPermissionPrompt=true }
+    }
+    var downloadDates by remember { mutableStateOf<Map<String,Long>>(emptyMap()) }
+    LaunchedEffect(files,page,refresh){
+        downloadDates=emptyMap()
+        if(page in listOf("Dosyalar","Arama","Favoriler")){
+            downloadDates=withContext(Dispatchers.IO){
+                try{FileDates.downloadAdded(context,files)}
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){emptyMap()}
+            }
+        }
+    }
+    fun dateLine(f:File)=FileDates.summary(f,downloadDates[f.absolutePath])
+    fun fileDetails(f:File):String {
+        val added=downloadDates[f.absolutePath]
+        val date=if(added!=null)"\nİndirilenlere eklenme (Android kaydı): ${FileDates.format(added)}" else ""
+        return "${f.name}\n${f.path}\n${if(f.isFile)formatSize(f.length()) else "Klasör"}$date\nSon değiştirilme: ${FileDates.format(f.lastModified())}"
+    }
     var update by remember { mutableStateOf<TkUpdate?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var autoUpdates by remember { mutableStateOf(prefs.getBoolean("autoUpdates",true)) }
@@ -244,6 +291,8 @@ private fun TKApp(requestPage:String) {
             f.isDirectory -> openFolder(f)
             ext(f) in imageExt -> {photoEditing=false;photo=f}
             ext(f)=="zip" -> zipRequest=f
+            ext(f)=="apk" -> installApk(f)
+            ext(f) in setOf("xapk","apks") -> info="Bu dosya birden fazla APK içerebilir. Bu sürüm yalnız normal .apk dosyalarını Android yükleyicisiyle kurabilir."
             else -> shareFile(f)
         }
     }
@@ -305,8 +354,8 @@ private fun TKApp(requestPage:String) {
         catch(e:Exception) { scanError=e.message ?: "Erişim hatası" }
         finally { scanning=false }
     }
-    val sorted=remember(files,sort,ascending,page,galleryTab,galleryAlbum,favorites) {
-        val cmp=when(sort) { "Boyut" -> compareBy<File>{it.length()}; "Tarih" -> compareBy<File>{it.lastModified()}; "Uzantı" -> compareBy<File>{ext(it)}; else -> compareBy<File>{it.name.lowercase(Locale("tr","TR"))} }
+    val sorted=remember(files,sort,ascending,page,galleryTab,galleryAlbum,favorites,downloadDates) {
+        val cmp=when(sort) { "Boyut" -> compareBy<File>{it.length()}; "Tarih" -> compareBy<File>{downloadDates[it.absolutePath] ?: it.lastModified()}; "Uzantı" -> compareBy<File>{ext(it)}; else -> compareBy<File>{it.name.lowercase(Locale("tr","TR"))} }
         if(page=="Galeri") {
             val visible=when(galleryTab){
                 "Albümler" -> if(galleryAlbum==null)emptyList() else files.filter{it.parent==galleryAlbum}
@@ -362,7 +411,8 @@ private fun TKApp(requestPage:String) {
                                     if(page!="Galeri") DropdownMenuItem(text={Text("Favorilere ekle / kaldır")},onClick={favorites=if(f.path in favorites)favorites-f.path else favorites+f.path;prefs.edit().putStringSet("favorites",favorites).apply();menu=false;selected=emptySet();refresh++})
                                     if(f.isFile) DropdownMenuItem(text={Text("Paylaş")},onClick={menu=false;shareFile(f,true)})
                                     if(f.isFile&&ext(f)=="zip") DropdownMenuItem(text={Text("ZIP çıkart")},onClick={menu=false;zipRequest=f})
-                                    DropdownMenuItem(text={Text("Özellikler")},onClick={menu=false;info="${f.name}\n${f.path}\n${if(f.isFile)formatSize(f.length()) else "Klasör"}"})
+                                    if(f.isFile&&ext(f)=="apk") DropdownMenuItem(text={Text("APK yükle")},leadingIcon={Icon(Icons.Default.Android,null)},onClick={menu=false;selected=emptySet();installApk(f)})
+                                    DropdownMenuItem(text={Text("Özellikler")},onClick={menu=false;info=fileDetails(f)})
                                 }
                                 DropdownMenuItem(text={Text("Dosyaları aktar")},leadingIcon={Icon(Icons.Default.Share,null)},onClick={menu=false;transfer(chosen)})
                                 DropdownMenuItem(text={Text("ZIP oluştur")},onClick={menu=false;begin("ZIP oluştur",chosen,if(chosen.size==1) chosen.first().nameWithoutExtension else "Dosyalarım")})
@@ -508,6 +558,10 @@ private fun TKApp(requestPage:String) {
                                 Card(Modifier.combinedClickable(onClick={if(!busy){if(selected.isNotEmpty())toggle(f)else open(f)}},onLongClick={if(!busy)toggle(f)}),colors=CardDefaults.cardColors(containerColor=if(f in selected)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)) {
                                     Column(Modifier.fillMaxWidth().padding(10.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                                         FileThumb(f,thumbs,Modifier.fillMaxWidth().aspectRatio(1f)); Text(if(showExt||f.isDirectory)f.name else f.nameWithoutExtension,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelMedium)
+                                        if(page!="Galeri"){
+                                            Text(dateLine(f),style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                            if(f.isFile)Text(formatSize(f.length()),style=MaterialTheme.typography.labelSmall)
+                                        }
                                         if(f in selected) Icon(Icons.Default.CheckCircle,"Seçili",tint=MaterialTheme.colorScheme.primary)
                                         else if(page=="Galeri"&&f.path in favorites)Icon(Icons.Default.Star,"Favori",tint=Color(0xFFE1A72F))
                                     }
@@ -516,7 +570,13 @@ private fun TKApp(requestPage:String) {
                         } else LazyColumn(contentPadding=PaddingValues(horizontal=12.dp,vertical=4.dp)) {
                             items(sorted,key={it.path}) { f ->
                                 val name=if(showExt||f.isDirectory) f.name else f.nameWithoutExtension
-                                ListItem(headlineContent={Text(name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text(if(page=="Arama"||page=="Favoriler") "${f.parent} • ${if(f.isFile)formatSize(f.length()) else "Klasör"}" else if(f.isDirectory)"Klasör" else formatSize(f.length()),maxLines=2,overflow=TextOverflow.Ellipsis)},leadingContent={FileThumb(f,thumbs,Modifier.size(44.dp))},trailingContent={if(f in selected)Icon(Icons.Default.CheckCircle,"Seçili",tint=MaterialTheme.colorScheme.primary)else IconButton(onClick={toggle(f);menu=true},enabled=!busy){Icon(Icons.Default.MoreVert,"İşlemler")}},
+                                ListItem(headlineContent={Text(name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={
+                                    Column {
+                                        Text(if(f.isDirectory)"Klasör" else formatSize(f.length()),style=MaterialTheme.typography.bodySmall)
+                                        Text(dateLine(f),style=MaterialTheme.typography.bodySmall)
+                                        if(page=="Arama"||page=="Favoriler")Text(f.parent.orEmpty(),style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                    }
+                                },leadingContent={FileThumb(f,thumbs,Modifier.size(44.dp))},trailingContent={if(f in selected)Icon(Icons.Default.CheckCircle,"Seçili",tint=MaterialTheme.colorScheme.primary)else IconButton(onClick={toggle(f);menu=true},enabled=!busy){Icon(Icons.Default.MoreVert,"İşlemler")}},
                                     colors=ListItemDefaults.colors(containerColor=if(f in selected)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.background),
                                     modifier=Modifier.combinedClickable(onClick={if(!busy){if(selected.isNotEmpty()) toggle(f) else open(f)}},onLongClick={if(!busy)toggle(f)}))
                                 HorizontalDivider()
@@ -638,6 +698,17 @@ private fun TKApp(requestPage:String) {
                     onNext=if(position>=0&&position<sequence.lastIndex){{photo=sequence[position+1]}}else null)
             }
         } }
+        if(installPermissionPrompt)AlertDialog(
+            onDismissRequest={installPermissionPrompt=false;pendingApk=null},
+            title={Text("APK kurulum izni")},
+            text={Text("Android, TK Dosya Yöneticisi üzerinden uygulama kurmak için ayrı izin ister. Yalnızca güvendiğiniz APK dosyalarını kurun. Ayarlarda bu kaynağa izin verdikten sonra Android kurulum ekranı açılacak; son onay yine sizde.")},
+            confirmButton={Button(onClick={
+                installPermissionPrompt=false
+                try{apkPermissionLauncher.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.packageName)))}
+                catch(_:Exception){pendingApk=null;error="Kurulum izni ekranı açılamadı. Android Ayarlar > Bilinmeyen uygulamaları yükle bölümünden TK Dosya Yöneticisi'ne izin verin."}
+            }){Text("İzin ayarını aç")}},
+            dismissButton={TextButton(onClick={installPermissionPrompt=false;pendingApk=null}){Text("Vazgeç")}}
+        )
         update?.let { available ->
             AlertDialog(onDismissRequest={update=null},title={Text("Yeni sürüm hazır")},
                 text={Text("Sürüm: ${available.version} (Build ${available.build})\nCihazınıza uygun: ${available.variant}\nBoyut: ${formatSize(available.size)}\n\nAPK'nızı GitHub'dan indirip Android yükleyicisiyle güncelleyebilirsiniz. Cihazın onayı gerekir.")},

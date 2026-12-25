@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/release-candidate.yml']
+    paths: ['.github/workflows/release-candidate.yml', 'app/build.gradle.kts']
 permissions:
   contents: read
 concurrency:
