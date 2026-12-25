@@ -162,6 +162,33 @@ private fun TKApp(requestPage:String) {
     val scope=rememberCoroutineScope()
     val snackbar=remember { SnackbarHostState() }
     fun toast(message:String) { scope.launch { snackbar.showSnackbar(message) } }
+    var update by remember { mutableStateOf<TkUpdate?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var autoUpdates by remember { mutableStateOf(prefs.getBoolean("autoUpdates",true)) }
+    fun checkUpdates(manual:Boolean) {
+        if(checkingUpdate) return
+        checkingUpdate=true
+        scope.launch {
+            try {
+                val available=withContext(Dispatchers.IO){UpdateCheck.fetch(context)}
+                if(available!=null){update=available}
+                else if(manual)toast("En güncel sürümü kullanıyorsunuz.")
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){if(manual)toast("Güncelleme bilgisine erişilemedi. Yayın veya internet bağlantısını kontrol edin.")}
+            finally{checkingUpdate=false}
+        }
+    }
+    LaunchedEffect(autoUpdates) {
+        if(autoUpdates){
+            val now=System.currentTimeMillis()
+            val last=prefs.getLong("lastUpdateAttempt",0L)
+            if(last>now || now-last>=86_400_000L){
+                prefs.edit().putLong("lastUpdateAttempt",now).apply()
+                checkUpdates(false)
+            }
+        }
+    }
+
     fun changePage(p:String) { if(busy) return; page=p; selected=emptySet(); category=null; query=""; photo=null;photoEditing=false
         if(p=="Galeri"){galleryTab="Tüm resimler";galleryAlbum=null;sort="Tarih";ascending=false}
     }
@@ -347,6 +374,7 @@ private fun TKApp(requestPage:String) {
                                 DropdownMenuItem(text={Text("Depolama analizi")},onClick={menu=false;changePage("Analiz")})
                                 DropdownMenuItem(text={Text("Dosyaları aktar")},leadingIcon={Icon(Icons.Default.Share,null)},onClick={menu=false;changePage("Dosyalar");toast("Aktarmak istediğin dosyaya basılı tut; seçtikten sonra menüden Dosyaları aktar'a bas.")})
                                 DropdownMenuItem(text={Text("Ayarlar")},leadingIcon={Icon(Icons.Default.Settings,null)},onClick={menu=false;changePage("Ayarlar")})
+                                DropdownMenuItem(text={Text("Güncellemeleri kontrol et")},onClick={menu=false;checkUpdates(true)},enabled=!checkingUpdate)
                                 DropdownMenuItem(text={Text("FTP")},leadingIcon={Icon(Icons.Default.Wifi,null)},onClick={menu=false;changePage("FTP")})
                                 DropdownMenuItem(text={Text("Gelişmiş erişim")},onClick={menu=false;advancedPath="";changePage("Gelişmiş erişim")})
                             }
@@ -529,7 +557,7 @@ private fun TKApp(requestPage:String) {
                     "FTP" -> FtpScreen(roots)
                     "Gelişmiş erişim" -> AdvancedAccessScreen(advancedPath){changePage("Ana sayfa")}
                     "Cihaz bilgileri" -> DeviceInfo(permission,roots)
-                    "Ayarlar" -> SettingsPage(theme, {theme=it;prefs.edit().putString("theme",it).apply()},hidden,{hidden=it;prefs.edit().putBoolean("hidden",it).apply()},thumbs,{thumbs=it;prefs.edit().putBoolean("thumbs",it).apply()},showExt,{showExt=it;prefs.edit().putBoolean("extensions",it).apply()},permission,{requestAccess()})
+                    "Ayarlar" -> SettingsPage(theme, {theme=it;prefs.edit().putString("theme",it).apply()},hidden,{hidden=it;prefs.edit().putBoolean("hidden",it).apply()},thumbs,{thumbs=it;prefs.edit().putBoolean("thumbs",it).apply()},showExt,{showExt=it;prefs.edit().putBoolean("extensions",it).apply()},permission,{requestAccess()},autoUpdates,{autoUpdates=it;prefs.edit().putBoolean("autoUpdates",it).apply()},checkingUpdate,{checkUpdates(true)})
                 }
             }
         }
@@ -610,6 +638,16 @@ private fun TKApp(requestPage:String) {
                     onNext=if(position>=0&&position<sequence.lastIndex){{photo=sequence[position+1]}}else null)
             }
         } }
+        update?.let { available ->
+            AlertDialog(onDismissRequest={update=null},title={Text("Yeni sürüm hazır")},
+                text={Text("Sürüm: ${available.version} (Build ${available.build})\nCihazınıza uygun: ${available.variant}\nBoyut: ${formatSize(available.size)}\n\nAPK'nızı GitHub'dan indirip Android yükleyicisiyle güncelleyebilirsiniz. Cihazın onayı gerekir.")},
+                confirmButton={Button(onClick={
+                    try{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(available.downloadUrl)))}
+                    catch(_:Exception){toast("İndirme bağlantısı açılamadı.")}
+                    update=null
+                }){Text("Uygun APK'yı indir")}},
+                dismissButton={TextButton(onClick={update=null}){Text("Daha sonra")}})
+        }
         error?.let { message -> AlertDialog(onDismissRequest={error=null},title={Text("İşlem tamamlanamadı")},text={Text(message)},confirmButton={TextButton(onClick={error=null}){Text("Tamam")}}) }
         info?.let { message -> AlertDialog(onDismissRequest={info=null},title={Text("İşlem bilgileri")},text={Text(message)},confirmButton={TextButton(onClick={info=null}){Text("Kapat")}}) }
     }
@@ -701,7 +739,7 @@ private fun DeviceInfo(permission:Boolean,roots:List<File>) {
 }
 
 @Composable
-private fun SettingsPage(theme:String,onTheme:(String)->Unit,hidden:Boolean,onHidden:(Boolean)->Unit,thumbs:Boolean,onThumbs:(Boolean)->Unit,extensions:Boolean,onExtensions:(Boolean)->Unit,permission:Boolean,onPermission:()->Unit) {
+private fun SettingsPage(theme:String,onTheme:(String)->Unit,hidden:Boolean,onHidden:(Boolean)->Unit,thumbs:Boolean,onThumbs:(Boolean)->Unit,extensions:Boolean,onExtensions:(Boolean)->Unit,permission:Boolean,onPermission:()->Unit,autoUpdates:Boolean,onAutoUpdates:(Boolean)->Unit,checkingUpdate:Boolean,onCheckUpdate:()->Unit) {
     val context=LocalContext.current
     val p=remember {CleanupSettings.prefs(context)}
     var auto by remember{mutableStateOf(p.getBoolean("autoClean",false))}
@@ -735,7 +773,15 @@ private fun SettingsPage(theme:String,onTheme:(String)->Unit,hidden:Boolean,onHi
             SettingSwitch("Yalnız şarjdayken",charge){charge=it;save()}
             Text("Android arka plan kısıtlamaları nedeniyle işlem seçilen saatten sonra gerçekleşebilir. Süresiz saklama seçildiğinde otomatik silme yapılmaz.",style=MaterialTheme.typography.bodySmall)
         }
-        item{HorizontalDivider();Text("TK Dosya Yöneticisi 1.0.0");Text("Geliştirme sürümü • Reklamsız • Yerel dosya işlemleri",style=MaterialTheme.typography.bodySmall);Text("Güncelleme kontrolü henüz eklenmedi. AI portre modeli cihaz içinde çalışır.",style=MaterialTheme.typography.bodySmall)}
+        item{
+            HorizontalDivider()
+            Text("Güncellemeler",style=MaterialTheme.typography.titleLarge)
+            Text("TK Dosya Yöneticisi • Build ${UpdateCheck.installedBuild(context)}")
+            Text("Bu cihaz: "+(if(UpdateCheck.variant(Build.SUPPORTED_ABIS)=="arm64")"ARM64 (64 bit ARM)" else "Universal"),style=MaterialTheme.typography.bodySmall)
+            SettingSwitch("Açılışta otomatik kontrol",autoUpdates,onAutoUpdates)
+            OutlinedButton(onClick=onCheckUpdate,enabled=!checkingUpdate){Text(if(checkingUpdate)"Kontrol ediliyor…" else "Güncellemeleri kontrol et")}
+            Text("İnternet bağlantısı yalnız güncelleme kontrolü için gerekir; APK kurulumu Android onayıyla yapılır.",style=MaterialTheme.typography.bodySmall)
+        }
     }
     if(confirmAuto)AlertDialog(onDismissRequest={confirmAuto=false},title={Text("Otomatik temizleme açılsın mı?")},text={Text("Saklama süresi dolmuş öğeler belirlediğiniz gün ve saatten sonra kalıcı olarak silinebilir.")},confirmButton={Button(onClick={auto=true;save();confirmAuto=false}){Text("Etkinleştir")}},dismissButton={TextButton(onClick={confirmAuto=false}){Text("Vazgeç")}})
 }
