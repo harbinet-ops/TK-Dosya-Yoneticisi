@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
 private val Blue = Color(0xFF1765C9)
 private val light = lightColorScheme(primary=Blue, secondary=Color(0xFF426B9E), background=Color(0xFFF5F8FD), surface=Color.White)
 private val dark = darkColorScheme(primary=Color(0xFF9CC7FF), secondary=Color(0xFFB6D1F7), background=Color(0xFF101824), surface=Color(0xFF172334))
-private val imageExt = setOf("jpg","jpeg","png","webp","gif","bmp","heic","heif")
+private val imageExt = setOf("jpg","jpeg","png","webp","gif","bmp","heic","heif","avif","dng","tif","tiff")
 private val audioExt = setOf("mp3","flac","wav","m4a","aac","ogg","opus","wma")
 private val videoExt = setOf("mp4","mkv","avi","mov","webm","3gp")
 private val archiveExt = setOf("zip","rar","7z","tar","gz")
@@ -120,10 +120,14 @@ private fun TKApp(requestPage:String) {
     }
     var roots by remember { mutableStateOf(DeviceStorage.roots(context)) }
     var current by remember { mutableStateOf(roots.first()) }
+    var advancedPath by remember { mutableStateOf("") }
+    var galleryTab by remember { mutableStateOf("Tüm resimler") }
+    var galleryAlbum by remember { mutableStateOf<String?>(null) }
+    var galleryAlbumMove by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(if(requestPage=="gallery") "Galeri" else "Ana sayfa") }
     LaunchedEffect(requestPage) { if(requestPage=="gallery") page="Galeri" }
-    var sort by remember { mutableStateOf("İsim") }
-    var ascending by remember { mutableStateOf(true) }
+    var sort by remember { mutableStateOf(if(requestPage=="gallery")"Tarih" else "İsim") }
+    var ascending by remember { mutableStateOf(requestPage!="gallery") }
     var files by remember { mutableStateOf(emptyList<File>()) }
     var selected by remember { mutableStateOf(emptySet<File>()) }
     var clip by remember { mutableStateOf(emptyList<File>()) }
@@ -145,11 +149,27 @@ private fun TKApp(requestPage:String) {
     var menu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     var favorites by remember { mutableStateOf(prefs.getStringSet("favorites",emptySet())?.toSet() ?: emptySet()) }
+    val registeredAlbums=remember(refresh) { prefs.getStringSet("gallery_albums",emptySet())?.toSet() ?: emptySet() }
+    val albumGroups=remember(files,registeredAlbums,page) {
+        if(page=="Galeri"){
+            val grouped=files.groupBy { it.parent ?: "" }.toMutableMap()
+            registeredAlbums.filter{File(it).isDirectory}.forEach{grouped.putIfAbsent(it,emptyList())}
+            grouped.toSortedMap(compareBy<String>{File(it).name.lowercase(Locale("tr","TR"))}.thenBy{it})
+        } else emptyMap()
+    }
     val scope=rememberCoroutineScope()
     val snackbar=remember { SnackbarHostState() }
     fun toast(message:String) { scope.launch { snackbar.showSnackbar(message) } }
-    fun changePage(p:String) { if(busy) return; page=p; selected=emptySet(); category=null; query=""; photo=null }
-    fun openFolder(f:File) { if(busy) return; current=f; changePage("Dosyalar") }
+    fun changePage(p:String) { if(busy) return; page=p; selected=emptySet(); category=null; query=""; photo=null
+        if(p=="Galeri"){galleryTab="Tüm resimler";galleryAlbum=null;sort="Tarih";ascending=false}
+    }
+    fun openFolder(f:File) {
+        if(busy) return
+        val root=android.os.Environment.getExternalStorageDirectory().canonicalPath
+        if(f.path==root+"/Android/obb"||f.path==root+"/Android/data"||f.path.startsWith(root+"/Android/obb/")||f.path.startsWith(root+"/Android/data/")) {
+            advancedPath=f.path;changePage("Gelişmiş erişim")
+        } else { current=f;changePage("Dosyalar") }
+    }
     fun begin(action:String,items:List<File>,suggestion:String="") { text=suggestion; dialog=ActionDialog(action,items,suggestion) }
     fun runOp(success:String,operation:()->Unit) {
         if(busy) return
@@ -176,6 +196,7 @@ private fun TKApp(requestPage:String) {
     }
     fun open(f:File) {
         when {
+            f.name in listOf("obb","data") && f.parentFile?.name=="Android" -> openFolder(f)
             f.isDirectory -> openFolder(f)
             ext(f) in imageExt -> photo=f
             ext(f)=="zip" -> begin("ZIP çıkart",listOf(f),f.nameWithoutExtension)
@@ -187,7 +208,7 @@ private fun TKApp(requestPage:String) {
         roots=DeviceStorage.roots(context)
         scanError=null; visited=0
         if(!permission) { files=emptyList(); trash=emptyList(); return@LaunchedEffect }
-        if(page=="Ana sayfa" || page=="Ayarlar" || page=="Cihaz bilgileri") return@LaunchedEffect
+        if(page=="Ana sayfa" || page=="Ayarlar" || page=="Cihaz bilgileri" || page=="Gelişmiş erişim") return@LaunchedEffect
         scanning=true; files=emptyList()
         try {
             val job=coroutineContext.job
@@ -217,10 +238,9 @@ private fun TKApp(requestPage:String) {
                     "Galeri" -> files=withContext(Dispatchers.IO) {
                         val result=mutableListOf<File>()
                         for(root in roots) {
-                            if(result.size>=8000) break
                             FileEngine(root).walk(root,hidden) { f -> job.ensureActive(); count.incrementAndGet()
                                 if(f.isFile && ext(f) in imageExt) result.add(f)
-                                result.size<8000
+                                true
                             }
                         }
                         result.distinct().sortedByDescending { it.lastModified() }
@@ -241,15 +261,23 @@ private fun TKApp(requestPage:String) {
         catch(e:Exception) { scanError=e.message ?: "Erişim hatası" }
         finally { scanning=false }
     }
-    val sorted=remember(files,sort,ascending,page) {
+    val sorted=remember(files,sort,ascending,page,galleryTab,galleryAlbum,favorites) {
         val cmp=when(sort) { "Boyut" -> compareBy<File>{it.length()}; "Tarih" -> compareBy<File>{it.lastModified()}; "Uzantı" -> compareBy<File>{ext(it)}; else -> compareBy<File>{it.name.lowercase(Locale("tr","TR"))} }
-        if(page=="Galeri") files else files.sortedWith(compareBy<File>{!it.isDirectory}.then(if(ascending)cmp else cmp.reversed()))
+        if(page=="Galeri") {
+            val visible=when(galleryTab){
+                "Albümler" -> if(galleryAlbum==null)emptyList() else files.filter{it.parent==galleryAlbum}
+                "Favoriler" -> files.filter{it.path in favorites}
+                else -> files
+            }
+            visible.sortedWith(if(ascending)cmp else cmp.reversed())
+        } else files.sortedWith(compareBy<File>{!it.isDirectory}.then(if(ascending)cmp else cmp.reversed()))
     }
     BackHandler(enabled=photo!=null || selected.isNotEmpty() || page!="Ana sayfa") {
         if(busy) return@BackHandler
         when {
             photo!=null -> photo=null
             selected.isNotEmpty() -> selected=emptySet()
+            page=="Galeri" && galleryAlbum!=null -> galleryAlbum=null
             page=="Dosyalar" && current !in roots -> current=current.parentFile ?: roots.first()
             else -> changePage("Ana sayfa")
         }
@@ -262,24 +290,32 @@ private fun TKApp(requestPage:String) {
                 TopAppBar(
                     title={ Column { Text(if(selected.isNotEmpty()) "${selected.size} seçildi" else if(page=="Ana sayfa") "TK Dosya Yöneticisi" else page, maxLines=1,overflow=TextOverflow.Ellipsis)
                         if(page=="Ana sayfa") Text("Dosyalarınız, kontrolünüzde",style=MaterialTheme.typography.labelSmall) } },
-                    navigationIcon={ if(page!="Ana sayfa" || selected.isNotEmpty()) IconButton(onClick={ if(selected.isNotEmpty())selected=emptySet() else changePage("Ana sayfa") }) { Icon(Icons.Default.ArrowBack,"Geri") } },
+                    navigationIcon={ if(page!="Ana sayfa" || selected.isNotEmpty()) IconButton(onClick={ if(selected.isNotEmpty())selected=emptySet() else if(page=="Galeri" && galleryAlbum!=null)galleryAlbum=null else changePage("Ana sayfa") }) { Icon(Icons.Default.ArrowBack,"Geri") } },
                     actions={
                         if(selected.isNotEmpty()) {
                             IconButton(onClick={selected=sorted.toSet()},enabled=!busy){Icon(Icons.Default.SelectAll,"Tümünü seç")}
                             IconButton(onClick={menu=true},enabled=!busy){Icon(Icons.Default.MoreVert,"Dosya işlemleri")}
                         } else {
                             IconButton(onClick={changePage("Arama")},enabled=!busy){Icon(Icons.Default.Search,"Ara")}
-                            IconButton(onClick={menu=true},enabled=!busy){Icon(Icons.Default.MoreVert,"Seçenekler")}
+                            IconButton(onClick={menu=true},enabled=!busy){Icon(Icons.Default.Menu,"Menü")}
                         }
                         DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
                             if(selected.isNotEmpty()) {
                                 val chosen=selected.toList()
+                                if(page=="Galeri"){
+                                    DropdownMenuItem(text={Text("Favorilere ekle / kaldır")},onClick={
+                                        val paths=chosen.map{it.path}.toSet()
+                                        favorites=if(paths.all{it in favorites})favorites-paths else favorites+paths
+                                        prefs.edit().putStringSet("favorites",favorites).apply();menu=false;selected=emptySet()
+                                    })
+                                    DropdownMenuItem(text={Text("Albüme taşı")},onClick={menu=false;galleryAlbumMove=true})
+                                }
                                 DropdownMenuItem(text={Text("Kopyala")},onClick={clip=chosen;moveClip=false;selected=emptySet();menu=false;toast("Hedef klasöre gidip Yapıştır'a basın")})
                                 DropdownMenuItem(text={Text("Taşı")},onClick={clip=chosen;moveClip=true;selected=emptySet();menu=false;toast("Hedef klasöre gidip Yapıştır'a basın")})
                                 if(chosen.size==1) {
                                     val f=chosen.first()
                                     DropdownMenuItem(text={Text("Yeniden adlandır")},onClick={menu=false;begin("Yeniden adlandır",chosen,f.name)})
-                                    DropdownMenuItem(text={Text("Favorilere ekle / kaldır")},onClick={favorites=if(f.path in favorites)favorites-f.path else favorites+f.path;prefs.edit().putStringSet("favorites",favorites).apply();menu=false;selected=emptySet();refresh++})
+                                    if(page!="Galeri") DropdownMenuItem(text={Text("Favorilere ekle / kaldır")},onClick={favorites=if(f.path in favorites)favorites-f.path else favorites+f.path;prefs.edit().putStringSet("favorites",favorites).apply();menu=false;selected=emptySet();refresh++})
                                     if(f.isFile) DropdownMenuItem(text={Text("Paylaş")},onClick={menu=false;shareFile(f,true)})
                                     if(ext(f)=="zip") DropdownMenuItem(text={Text("ZIP çıkart")},onClick={menu=false;begin("ZIP çıkart",chosen,f.nameWithoutExtension)})
                                     DropdownMenuItem(text={Text("Özellikler")},onClick={menu=false;info="${f.name}\n${f.path}\n${if(f.isFile)formatSize(f.length()) else "Klasör"}"})
@@ -290,19 +326,21 @@ private fun TKApp(requestPage:String) {
                                 DropdownMenuItem(text={Text(if(hidden)"Gizli dosyaları gizle" else "Gizli dosyaları göster")},onClick={hidden=!hidden;prefs.edit().putBoolean("hidden",hidden).apply();menu=false})
                                 DropdownMenuItem(text={Text("Yenile")},onClick={refresh++;menu=false})
                                 DropdownMenuItem(text={Text("Cihaz bilgileri")},onClick={menu=false;changePage("Cihaz bilgileri")})
+                                DropdownMenuItem(text={Text("Depolama analizi")},onClick={menu=false;changePage("Analiz")})
+                                DropdownMenuItem(text={Text("Gelişmiş erişim")},onClick={menu=false;advancedPath="";changePage("Gelişmiş erişim")})
                             }
                         }
                     })
             },
             bottomBar={ if(photo==null) NavigationBar {
-                listOf("Ana sayfa" to Icons.Default.Home,"Dosyalar" to Icons.Default.Folder,"Analiz" to Icons.Default.PieChart,"Ayarlar" to Icons.Default.Settings).forEach { (label,icon) ->
+                listOf("Ana sayfa" to Icons.Default.Home,"Dosyalar" to Icons.Default.Folder,"Ayarlar" to Icons.Default.Settings).forEach { (label,icon) ->
                     NavigationBarItem(selected=page==label,onClick={changePage(label)},icon={Icon(icon,null)},label={Text(label,maxLines=1)},enabled=!busy)
                 }
             } }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if(!permission && page !in listOf("Ayarlar","Cihaz bilgileri")) {
+                if(!permission && page !in listOf("Ayarlar","Cihaz bilgileri","Gelişmiş erişim")) {
                     Card(Modifier.fillMaxWidth().padding(16.dp)) { Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                         Text("Dosya erişimi",style=MaterialTheme.typography.titleLarge)
                         Text("Dosyaları taramak ve yönetmek için depolama izni gerekir. İzin yalnızca bu cihazda dosya işlemleri için kullanılır. Root ve Shizuku zorunlu değildir.")
@@ -339,8 +377,8 @@ private fun TKApp(requestPage:String) {
                             }
                         }
                         item { Text("Araçlar",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold) }
-                        items(listOf("Galeri" to Icons.Default.PhotoLibrary,"Favoriler" to Icons.Default.Star,"Geri dönüşüm" to Icons.Default.DeleteOutline,"Cihaz bilgileri" to Icons.Default.PhoneAndroid,"Analiz" to Icons.Default.PieChart)) { (name,icon) ->
-                            Card(onClick={changePage(name)}) { ListItem(headlineContent={Text(if(name=="Galeri")"TK Galeri" else name)},leadingContent={Icon(icon,null,tint=MaterialTheme.colorScheme.primary)},trailingContent={Icon(Icons.Default.ChevronRight,null)}) }
+                        items(listOf("Galeri" to Icons.Default.PhotoLibrary,"Favoriler" to Icons.Default.Star,"Geri dönüşüm" to Icons.Default.DeleteOutline,"Gelişmiş erişim" to Icons.Default.Security)) { (name,icon) ->
+                            Card(onClick={if(name=="Gelişmiş erişim")advancedPath="";changePage(name)}) { ListItem(headlineContent={Text(if(name=="Galeri")"TK Galeri" else name)},leadingContent={Icon(icon,null,tint=MaterialTheme.colorScheme.primary)},trailingContent={Icon(Icons.Default.ChevronRight,null)}) }
                         }
                     }
                     "Dosyalar","Arama","Favoriler","Galeri" -> {
@@ -374,8 +412,20 @@ private fun TKApp(requestPage:String) {
                                 } else toast("Ana ekran kısayolu desteklenmiyor")
                             }) { Text("Ana ekrana ekle") }
                         }
+                        if(page=="Galeri"){
+                            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                listOf("Tüm resimler","Albümler","Favoriler").forEach{g->FilterChip(selected=galleryTab==g,enabled=!busy,onClick={galleryTab=g;galleryAlbum=null;selected=emptySet()},label={Text(g)})}
+                            }
+                            if(galleryTab=="Albümler"){
+                                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                                    if(galleryAlbum!=null)IconButton(onClick={galleryAlbum=null;selected=emptySet()}){Icon(Icons.Default.ArrowBack,"Albüm listesi")}
+                                    Text(galleryAlbum?.let{File(it).name}?:"Albümler",Modifier.weight(1f),fontWeight=FontWeight.Bold)
+                                    TextButton(enabled=!busy,onClick={begin("Albüm oluştur",emptyList(),"Yeni albüm")}){Icon(Icons.Default.CreateNewFolder,null);Text("Albüm oluştur")}
+                                }
+                            }
+                        }
                         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
-                            Text(if(scanning)"Taranıyor • $visited" else "${sorted.size} öğe${if(sorted.size>=5000 && page=="Arama")" (sonuç sınırı)" else ""}",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
+                            Text(if(scanning)"Taranıyor • $visited" else if(page=="Galeri" && galleryTab=="Albümler" && galleryAlbum==null)"${albumGroups.size} albüm" else "${sorted.size} öğe${if(sorted.size>=5000 && page=="Arama")" (sonuç sınırı)" else ""}",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
                             Box {
                                 TextButton(onClick={sortMenu=true}){Icon(Icons.Default.Sort,null); Text(sort)}
                                 DropdownMenu(expanded=sortMenu,onDismissRequest={sortMenu=false}) {
@@ -387,13 +437,30 @@ private fun TKApp(requestPage:String) {
                         }
                         if(scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if(scanError!=null) Text(scanError!!,Modifier.padding(16.dp),color=MaterialTheme.colorScheme.error)
-                        if(!scanning && scanError==null && sorted.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(if(page=="Arama" && query.isBlank() && category==null)"Dosya adı veya uzantısı yazın" else "Öğe bulunamadı")}
+                        if(page=="Galeri" && galleryTab=="Albümler" && galleryAlbum==null) {
+                            if(albumGroups.isEmpty()&&!scanning)Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text("Henüz albüm yok")}
+                            else LazyVerticalGrid(columns=GridCells.Adaptive(142.dp),contentPadding=PaddingValues(12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                                items(albumGroups.entries.toList(),key={it.key}){album->
+                                    Card(onClick={galleryAlbum=album.key;selected=emptySet()}){
+                                        Column(Modifier.fillMaxWidth().padding(8.dp)){
+                                            val cover=album.value.firstOrNull()
+                                            if(cover!=null)FileThumb(cover,true,Modifier.fillMaxWidth().aspectRatio(1.35f))else Box(Modifier.fillMaxWidth().aspectRatio(1.35f),contentAlignment=Alignment.Center){Icon(Icons.Default.Folder,null,Modifier.size(52.dp))}
+                                            Text(File(album.key).name,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                            Text("${album.value.size} resim",style=MaterialTheme.typography.labelSmall)
+                                            Text(File(album.key).parent?:album.key,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else if(!scanning && scanError==null && sorted.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(if(page=="Arama" && query.isBlank() && category==null)"Dosya adı veya uzantısı yazın" else "Öğe bulunamadı")}
                         else if(page=="Galeri" || grid) LazyVerticalGrid(columns=GridCells.Adaptive(110.dp),contentPadding=PaddingValues(12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                             items(sorted,key={it.path}) { f ->
                                 Card(Modifier.combinedClickable(onClick={if(!busy){if(selected.isNotEmpty())toggle(f)else open(f)}},onLongClick={if(!busy)toggle(f)}),colors=CardDefaults.cardColors(containerColor=if(f in selected)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)) {
                                     Column(Modifier.fillMaxWidth().padding(10.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                                         FileThumb(f,thumbs,Modifier.fillMaxWidth().aspectRatio(1f)); Text(if(showExt||f.isDirectory)f.name else f.nameWithoutExtension,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelMedium)
                                         if(f in selected) Icon(Icons.Default.CheckCircle,"Seçili",tint=MaterialTheme.colorScheme.primary)
+                                        else if(page=="Galeri"&&f.path in favorites)Icon(Icons.Default.Star,"Favori",tint=Color(0xFFE1A72F))
                                     }
                                 }
                             }
@@ -438,13 +505,14 @@ private fun TKApp(requestPage:String) {
                         }
                         if(scanError!=null)item{Text(scanError!!)}
                     }
+                    "Gelişmiş erişim" -> AdvancedAccessScreen(advancedPath){changePage("Ana sayfa")}
                     "Cihaz bilgileri" -> DeviceInfo(permission,roots)
                     "Ayarlar" -> SettingsPage(theme, {theme=it;prefs.edit().putString("theme",it).apply()},hidden,{hidden=it;prefs.edit().putBoolean("hidden",it).apply()},thumbs,{thumbs=it;prefs.edit().putBoolean("thumbs",it).apply()},showExt,{showExt=it;prefs.edit().putBoolean("extensions",it).apply()},permission,{requestAccess()})
                 }
             }
         }
         dialog?.let { d ->
-            val requiresName=d.action in listOf("ZIP oluştur","ZIP çıkart","Yeniden adlandır","Klasör oluştur")
+            val requiresName=d.action in listOf("ZIP oluştur","ZIP çıkart","Yeniden adlandır","Klasör oluştur","Albüm oluştur")
             AlertDialog(onDismissRequest={dialog=null},title={Text(d.action)},text={
                 if(requiresName) Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     Text(if(d.action=="ZIP oluştur")"Orijinal dosyalar korunur, arşiv kaynakların bulunduğu klasöre kaydedilir." else "Hedef ad aynı isimde başka bir öğeyle çakışmamalı.")
@@ -457,6 +525,13 @@ private fun TKApp(requestPage:String) {
                 runOp("İşlem tamamlandı") {
                     when(d.action) {
                         "Klasör oluştur" -> DeviceStorage.engine(context,current).mkdir(current,n)
+                        "Albüm oluştur" -> {
+                            val primary=roots.first();val engine=FileEngine(primary)
+                            val pictures=File(primary,"Pictures").let{if(it.exists())it else engine.mkdir(primary,"Pictures")}
+                            val album=engine.mkdir(pictures,n)
+                            val stored=prefs.getStringSet("gallery_albums",emptySet())?.toSet()?:emptySet()
+                            prefs.edit().putStringSet("gallery_albums",stored+album.path).apply()
+                        }
                         "Yeniden adlandır" -> DeviceStorage.engine(context,chosen.first()).rename(chosen.first(),n)
                         "ZIP oluştur" -> {
                             val first=chosen.first(); val dest=first.parentFile ?: error("Hedef yok")
@@ -471,9 +546,25 @@ private fun TKApp(requestPage:String) {
                 }
             }){Text("Onayla")}},dismissButton={TextButton(onClick={dialog=null}){Text("Vazgeç")}})
         }
+        if(galleryAlbumMove)AlertDialog(onDismissRequest={galleryAlbumMove=false},title={Text("Resimleri albüme taşı")},text={
+            if(albumGroups.isEmpty())Text("Önce Albümler sekmesinden yeni albüm oluşturun.")
+            else LazyColumn(Modifier.heightIn(max=320.dp)){items(albumGroups.keys.toList()){target->
+                TextButton(onClick={
+                    val chosen=selected.toList();galleryAlbumMove=false
+                    runOp("Resimler albüme taşındı"){
+                        chosen.forEach{f->DeviceStorage.engine(context,f).move(f,File(target))}
+                    }
+                }){Column{Text(File(target).name);Text(target,style=MaterialTheme.typography.labelSmall)}}
+            }}
+        },confirmButton={},dismissButton={TextButton(onClick={galleryAlbumMove=false}){Text("Vazgeç")}})
         error?.let { message -> AlertDialog(onDismissRequest={error=null},title={Text("İşlem tamamlanamadı")},text={Text(message)},confirmButton={TextButton(onClick={error=null}){Text("Tamam")}}) }
         info?.let { message -> AlertDialog(onDismissRequest={info=null},title={Text("Dosya bilgileri")},text={Text(message)},confirmButton={TextButton(onClick={info=null}){Text("Kapat")}}) }
-        photo?.let { f -> PhotoViewer(f,onClose={photo=null},onSaved={refresh++;toast("Kopya kaydedildi")},onShare={shareFile(f,true)}) }
+        photo?.let { f -> key(f.path) {
+            val position=sorted.indexOf(f)
+            GalleryEditor(f,onClose={photo=null},onSaved={refresh++;toast("Kopya kaydedildi")},onShare={shareFile(f,true)},
+                onPrevious=if(page=="Galeri"&&position>0){{photo=sorted[position-1]}}else null,
+                onNext=if(page=="Galeri"&&position>=0&&position<sorted.lastIndex){{photo=sorted[position+1]}}else null)
+        } }
     }
 }
 
@@ -555,7 +646,7 @@ private fun DeviceInfo(permission:Boolean,roots:List<File>) {
     val context=LocalContext.current
     val mem=remember { ActivityManager.MemoryInfo().also{context.getSystemService(ActivityManager::class.java).getMemoryInfo(it)} }
     val shizuku=remember { runCatching{context.packageManager.getPackageInfo("moe.shizuku.privileged.api",0)}.isSuccess }
-    val rows=listOf("Marka / model" to "${Build.MANUFACTURER} ${Build.MODEL}","Android" to "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})","Mimari" to Build.SUPPORTED_ABIS.joinToString(", "),"RAM" to formatSize(mem.totalMem),"Depolamalar" to "${roots.size}","Dosya erişimi" to if(permission)"İzin verildi" else "İzin yok","Shizuku" to if(shizuku)"Kurulu • bağlantı entegrasyonu bekliyor" else "Kurulu değil • zorunlu değil","Root" to "Doğrulanmadı; yetki istenmedi","Android/data ve OBB" to "Standart erişimle kısıtlı","Direnç uyumluluğu" to "Belirsiz • doğrulanmış donanım verisi yok","Fiziksel müdahale" to "Yazılımla doğrulanamaz")
+    val rows=listOf("Marka / model" to "${Build.MANUFACTURER} ${Build.MODEL}","Android" to "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})","Mimari" to Build.SUPPORTED_ABIS.joinToString(", "),"RAM" to formatSize(mem.totalMem),"Depolamalar" to "${roots.size}","Dosya erişimi" to if(permission)"İzin verildi" else "İzin yok","Shizuku" to if(shizuku)"Kurulu • Gelişmiş erişim bölümünden bağlanın" else "Kurulu değil • zorunlu değil","Root" to "Doğrulanmadı; yetki istenmedi","Android/data ve OBB" to "Standart erişimle kısıtlı","Direnç uyumluluğu" to "Belirsiz • doğrulanmış donanım verisi yok","Fiziksel müdahale" to "Yazılımla doğrulanamaz")
     LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
         item {Text("Otomatik tanılama",style=MaterialTheme.typography.titleLarge);Text("Bilgiler cihazdan okunur, dışarı gönderilmez.")}
         items(rows){(label,value)->Card{ListItem(headlineContent={Text(label)},supportingContent={Text(value)})}}
@@ -597,7 +688,7 @@ private fun SettingsPage(theme:String,onTheme:(String)->Unit,hidden:Boolean,onHi
             SettingSwitch("Yalnız şarjdayken",charge){charge=it;save()}
             Text("Android arka plan kısıtlamaları nedeniyle işlem seçilen saatten sonra gerçekleşebilir. Süresiz saklama seçildiğinde otomatik silme yapılmaz.",style=MaterialTheme.typography.bodySmall)
         }
-        item{HorizontalDivider();Text("TK Dosya Yöneticisi 1.0.0");Text("Geliştirme sürümü • Reklamsız • Yerel dosya işlemleri",style=MaterialTheme.typography.bodySmall);Text("Güncelleme kontrolü ve AI paketleri henüz eklenmedi.",style=MaterialTheme.typography.bodySmall)}
+        item{HorizontalDivider();Text("TK Dosya Yöneticisi 1.0.0");Text("Geliştirme sürümü • Reklamsız • Yerel dosya işlemleri",style=MaterialTheme.typography.bodySmall);Text("Güncelleme kontrolü henüz eklenmedi. AI portre modeli cihaz içinde çalışır.",style=MaterialTheme.typography.bodySmall)}
     }
     if(confirmAuto)AlertDialog(onDismissRequest={confirmAuto=false},title={Text("Otomatik temizleme açılsın mı?")},text={Text("Saklama süresi dolmuş öğeler belirlediğiniz gün ve saatten sonra kalıcı olarak silinebilir.")},confirmButton={Button(onClick={auto=true;save();confirmAuto=false}){Text("Etkinleştir")}},dismissButton={TextButton(onClick={confirmAuto=false}){Text("Vazgeç")}})
 }

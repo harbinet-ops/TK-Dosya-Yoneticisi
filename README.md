@@ -48,3 +48,16 @@ Debug APK yalnız test içindir. Gerçek dağıtım için sahibi bir defa kendi 
 - `TK_KEY_PASSWORD`
 
 Aynı anahtar sonraki tüm sürümlerde korunmalıdır. Bu aşamada anahtar oluşturulmamış ve secrets ayarlanmamıştır. Yayınlama kararı ve yetkisi yalnız depo sahibinindir.
+
+## Build 3 geliştirme paketi
+
+- Galeri: ilk ekran **Tüm resimler**, gerçek klasörlere göre **Albümler**, ortak dosya favorilerinden **Favoriler**. Albüm oluşturma (Pictures altında gerçek klasör), seçili resimleri albüme taşıma. Erişilebilir tüm resim uzantıları taranır; korumalı alanlar, geri dönüşüm kutusu ve kapalı gizli alanlar kapsam dışı. Bazı formatların önizlemesi cihazın kod çözücüsüne bağlıdır.
+- Galeri: kırpma, döndürme, ayna, renk düzenleme, filtre, geri alma, yerel fırça ile küçük nesne doldurma, altı gökyüzü efekti (otomatik renk seçimi veya fırça maskesi), cihazda çalışan ML Kit portre ayırma. Nesne silgisi ve gökyüzü üretken yapay zekâ **değildir**; büyük nesneler için görsel kalite sınırlı. Orijinal korunur; en fazla 2048 pikselde örneklenmiş JPG/PNG kopya kaydedilir. Portre modeli APK ile gelir; fotoğraflar bir AI sunucusuna yüklenmez. Ücretli API anahtarı yok.
+- Gelişmiş erişim: normal izin, Shizuku user service, isteğe bağlı mevcut root, cihaz içi kablosuz ADB (Android 11+, açık eşleştirme). ADB yalnız 127.0.0.1'e bağlanır, eşleştirme kodu saklanmaz, kimlik yerel Android Keystore anahtarıyla şifrelenir. İnternet izni yalnız yerel ADB bağlantısı için uygulama düzeyinde eklenmiştir; üçüncü taraf SDK'ların kendi veri uygulamaları ayrıca incelenmelidir.
+- Gelişmiş alan şu anda yalnız dahili ortak Android/data ve Android/obb listesi ve tek dosya kopyalama (İndirilenler'e/İndirilenler'den); çakışmada durur, kaynak dosyayı silmez. Sistem/özel uygulama dosyası, gelişmiş alanda silme/taşıma, uzak cihaz, serbest shell komutu yok. Android sürümü ve üretici kısıtları nedeniyle erişim garanti edilmez.
+- Kablosuz ADB ve gerçek root/Shizuku işlemleri fiziksel cihazda denenmemiş deneysel modüllerdir. Kullanıcı bağlantıyı iş sonunda kapatmalıdır. Özellikle OBB üzerinde gerçek kullanım öncesi kendi dosyanızın yedeği ile test edin.
+- Cihaz bilgileri ve depolama analizi sağ üst menüde.
+
+### Build 3 bağımlılıkları
+
+Shizuku API (MIT), libadb-android 3.1.1 (Apache-2.0 veya GPL-3.0-or-later; bağımlılık lisansları dahil dağıtım öncesi doğrulama gerekli), Conscrypt ve Bouncy Castle, Google ML Kit Selfie Segmentation (paketlenmiş model). LibADB upstream güvenlik denetimi yapılmadığını belirtir; bu nedenle gelişmiş erişim deneyseldir ve yalnız bu cihaza/kısıtlı görevlerde açılır. ML Kit portre modeli generik nesne-gökyüzü segmentasyonu değildir.
