@@ -51,42 +51,26 @@ object GalleryEffects {
         val pixels=IntArray(width*height);b.getPixels(pixels,0,width,0,0,width,height);b.recycle()
         return BooleanArray(pixels.size){Color.alpha(pixels[it])>24}
     }
-    /** Boundary diffusion fills small marked areas; not a generative neural model. */
+    /** Local exemplar repair preserves real texture; no network or generative model. */
     fun erase(src:Bitmap,marks:List<BrushMark>):Bitmap{
-        val w=src.width;val h=src.height;val n=w*h
+        val w=src.width;val h=src.height
         val marked=mask(w,h,marks)
-        val count=marked.count{it}
-        require(count>0){"Önce kaldırılacak nesneyi boyayın"}
-        require(count<n*0.55){"Daha küçük bir alan seçin"}
-        val pix=IntArray(n);src.getPixels(pix,0,w,0,0,w,h)
-        val done=BooleanArray(n){!marked[it]}
-        val queued=BooleanArray(n);val queue=IntArray(count);var head=0;var tail=0
-        fun neighbors(i:Int,visit:(Int)->Unit){
-            val x=i%w;val y=i/w
-            for(dy in -1..1)for(dx in -1..1){
-                if((dx!=0||dy!=0)&&x+dx in 0 until w&&y+dy in 0 until h)visit(i+dy*w+dx)
-            }
+        val pixels=IntArray(w*h);src.getPixels(pixels,0,w,0,0,w,h)
+        return Bitmap.createBitmap(TextureInpaint.repair(pixels,marked,w,h),w,h,Bitmap.Config.ARGB_8888)
+    }
+    fun addText(src:Bitmap,text:String,positionX:Float,positionY:Float,size:Float,white:Boolean):Bitmap{
+        val out=src.copy(Bitmap.Config.ARGB_8888,true)
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply{
+            color=if(white)Color.WHITE else Color.BLACK
+            textSize=size*min(src.width,src.height)
+            textAlign=Paint.Align.CENTER
+            typeface=Typeface.create(Typeface.DEFAULT,Typeface.BOLD)
+            setShadowLayer(textSize*.045f,0f,textSize*.025f,if(white)Color.BLACK else Color.WHITE)
         }
-        for(i in 0 until n)if(marked[i]){
-            var edge=false;neighbors(i){if(done[it])edge=true}
-            if(edge){queued[i]=true;queue[tail++]=i}
-        }
-        while(head<tail){
-            val i=queue[head++];var r=0;var g=0;var b=0;var a=0;var k=0
-            neighbors(i){j->if(done[j]){val p=pix[j];r+=Color.red(p);g+=Color.green(p);b+=Color.blue(p);a+=Color.alpha(p);k++}}
-            if(k==0)continue
-            pix[i]=Color.argb(a/k,r/k,g/k,b/k);done[i]=true
-            neighbors(i){j->if(marked[j]&&!queued[j]){queued[j]=true;queue[tail++]=j}}
-        }
-        repeat(2){
-            val previous=pix.copyOf()
-            for(i in 0 until n)if(marked[i]){
-                var r=Color.red(previous[i]);var g=Color.green(previous[i]);var b=Color.blue(previous[i]);var k=1
-                neighbors(i){j->r+=Color.red(previous[j]);g+=Color.green(previous[j]);b+=Color.blue(previous[j]);k++}
-                pix[i]=Color.argb(Color.alpha(previous[i]),r/k,g/k,b/k)
-            }
-        }
-        return Bitmap.createBitmap(pix,w,h,Bitmap.Config.ARGB_8888)
+        val canvas=Canvas(out)
+        val lines=text.lines().take(8)
+        lines.forEachIndexed{i,line->canvas.drawText(line,src.width*positionX,src.height*positionY+i*paint.textSize*1.15f,paint)}
+        return out
     }
     /** Bundled on-device portrait model, not a generic background segmentation model. */
     suspend fun removePortraitBackground(src:Bitmap):Bitmap{
@@ -120,14 +104,19 @@ object GalleryEffects {
             fun skyLike(i:Int):Boolean{
                 val col=p[i];val r=Color.red(col);val g=Color.green(col);val b=Color.blue(col)
                 val max=max(r,max(g,b));val min=min(r,min(g,b))
-                return (b>r+12&&b>g-8)|| (min>145&&max-min<45)
+                return Color.alpha(col)>200&&((b>r+10&&b>g-10)||(min>168&&max-min<48))
             }
             fun add(i:Int){if(!yes[i]&&i/w<h*0.78&&skyLike(i)){yes[i]=true;queue[tail++]=i}}
             for(x in 0 until w)add(x)
+            // Trees or buildings at the top border can interrupt a sky region.
+            // Seed additional blue/pale areas close to the top, but not lower scene objects.
+            val seedDepth=(h*.08f).roundToInt().coerceIn(1,h)
+            val seedStep=max(1,min(w,h)/160)
+            for(y in 0 until seedDepth step seedStep)for(x in 0 until w step seedStep)add(y*w+x)
             while(head<tail){val i=queue[head++];if(i%w>0)add(i-1);if(i%w<w-1)add(i+1);if(i>=w)add(i-w);if(i+w<p.size)add(i+w)}
             yes
         }
-        require(selected.any{it}){"Gökyüzü otomatik bulunamadı. Fırçayla gökyüzünü boyayın."}
+        require(selected.any{it}&&(marks.isNotEmpty()||selected.count{it}>=max(1,p.size/125))){"Gökyüzü otomatik bulunamadı. Fırçayla gökyüzünü boyayın."}
         val colors=listOf(Color.rgb(35,103,191) to Color.rgb(174,216,249), Color.rgb(48,125,209) to Color.rgb(193,223,246),
             Color.rgb(92,65,146) to Color.rgb(255,175,83),Color.rgb(45,55,73) to Color.rgb(135,146,159),Color.rgb(94,79,152) to Color.rgb(246,164,184),Color.rgb(7,14,41) to Color.rgb(44,60,99))
         val (top,bottom)=colors[style.coerceIn(colors.indices)]
@@ -135,7 +124,7 @@ object GalleryEffects {
             val x=(i%w).toFloat()/w;val y=(i/w).toFloat()/h
             var sky=blend(top,bottom,(y*1.4f).coerceAtMost(1f))
             val cloud=sin(x*27+y*7)+sin(x*53-y*20)*0.4f+cos(x*12+y*29)*0.7f
-            if(style==1||style==2||style==3||style==4)sky=blend(sky,if(style==3)Color.rgb(92,99,114)else Color.rgb(255,240,233),((cloud-0.65f)*0.36f).coerceIn(0f,0.7f))
+            if(style==1||style==2||style==3||style==4)sky=blend(sky,if(style==3)Color.rgb(45,51,64)else Color.rgb(255,248,240),((cloud-if(style==1)0.15f else 0.5f)*0.55f).coerceIn(0f,0.9f))
             if(style==5 && ((i*1103515245L+12345L) ushr 16)%1709L==0L)sky=Color.rgb(220,230,255)
             var edge=0
             if(i%w>0&&selected[i-1])edge++

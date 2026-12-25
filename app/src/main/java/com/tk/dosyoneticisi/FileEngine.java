@@ -31,6 +31,7 @@ public final class FileEngine {
             throw new IOException("Android tarafından korunan klasör");
         return f;
     }
+    public File accessible(File f) throws IOException { return visible(f); }
     private void ensureMutable(File f) throws IOException {
         if (f.equals(root) || f.equals(new File(root,"Android")))
             throw new IOException("Depolama kökü veya korumalı üst klasör değiştirilemez");
@@ -239,12 +240,115 @@ public final class FileEngine {
         return total;
     }
     public File unzip(File archive,File dir,String folder) throws IOException {
-        File source=visible(archive), out=destination(dir,folder);
-        File staging=Files.createDirectory(new File(out.getParentFile(),".tk-unzip-"+UUID.randomUUID()).toPath()).toFile();
+        File out=destination(dir,folder);
+        return unzipTo(archive,this,out.getParentFile(),folder,Conflict.RENAME).location;
+    }
+    public enum Conflict { SKIP, RENAME, REPLACE }
+    public static final class Extraction {
+        public final File location;
+        public final int extracted, skipped, renamed, replaced;
+        Extraction(File location,int extracted,int skipped,int renamed,int replaced) {
+            this.location=location; this.extracted=extracted; this.skipped=skipped; this.renamed=renamed; this.replaced=replaced;
+        }
+    }
+    private static final class ExtractionPlan {
+        final File staged, target;
+        final boolean replace, renamed;
+        TrashItem backup;
+        boolean moved;
+        ExtractionPlan(File staged,File target,boolean replace,boolean renamed) {
+            this.staged=staged;this.target=target;this.replace=replace;this.renamed=renamed;
+        }
+    }
+    private void validateTree(File staged,File target) throws IOException {
+        visible(target);
+        if(staged.isDirectory()) {
+            File[] children=staged.listFiles();
+            if(children==null) throw new IOException("Arşiv klasörü okunamadı");
+            for(File c:children) validateTree(c,new File(target,c.getName()));
+        }
+    }
+    private File uniqueTarget(File requested,boolean directory,Set<File> reserved) throws IOException {
+        String name=requested.getName();
+        int dot=directory?-1:name.lastIndexOf('.');
+        String stem=dot>0?name.substring(0,dot):name, suffix=dot>0?name.substring(dot):"";
+        for(int i=1;i<=10000;i++){
+            File candidate=visible(new File(requested.getParentFile(),stem+" ("+i+")"+suffix));
+            if(!candidate.exists()&&!reserved.contains(candidate))return candidate;
+        }
+        throw new IOException("Benzersiz dosya adı oluşturulamadı");
+    }
+    private void plan(File staged,File target,File source,Conflict conflict,boolean merge,
+                      Set<File> reserved,List<ExtractionPlan> plans,int[] skipped) throws IOException {
+        target=visible(target);
+        if(target.exists()&&merge&&target.isDirectory()&&staged.isDirectory()){
+            File[] children=staged.listFiles();
+            if(children==null)throw new IOException("Arşiv klasörü okunamadı");
+            for(File child:children)reserved.add(new File(target,child.getName()));
+            for(File child:children)plan(child,new File(target,child.getName()),source,conflict,true,reserved,plans,skipped);
+            return;
+        }
+        boolean replace=false,renamed=false;
+        if(target.exists()){
+            if(conflict==Conflict.SKIP){skipped[0]++;return;}
+            if(conflict==Conflict.RENAME){target=uniqueTarget(target,staged.isDirectory(),reserved);renamed=true;}
+            else{
+                ensureMutable(target);
+                if(within(source,target))throw new IOException("Kaynak arşivin üzerine yazılamaz");
+                replace=true;
+            }
+        }
+        validateTree(staged,target);
+        reserved.add(target);
+        plans.add(new ExtractionPlan(staged,target,replace,renamed));
+    }
+    /** Inspect the complete archive in a destination-volume staging area before changing user files. */
+    public Extraction unzipTo(File archive,FileEngine targetEngine,File dir,String folder,Conflict conflict) throws IOException {
+        File source=visible(archive), destination=targetEngine.visible(dir);
+        if(!source.isFile()||!destination.isDirectory())throw new IOException("Arşiv veya hedef klasör bulunamadı");
+        Objects.requireNonNull(conflict);
+        File requested=folder==null?destination:targetEngine.visible(new File(destination,validName(folder)));
+        File staging=Files.createDirectory(new File(destination,".tk-unzip-"+UUID.randomUUID()).toPath()).toFile();
+        List<ExtractionPlan> plans=new ArrayList<>();
+        int[] skipped={0};
+        Set<File> reserved=new HashSet<>();
+        try {
+            unpack(source,staging,destination);
+            if(folder==null){
+                File[] children=staging.listFiles();
+                if(children==null)throw new IOException("Arşiv okunamadı");
+                for(File child:children)reserved.add(new File(destination,child.getName()));
+                for(File child:children)targetEngine.plan(child,new File(destination,child.getName()),source,conflict,true,reserved,plans,skipped);
+            }else targetEngine.plan(staging,requested,source,conflict,false,reserved,plans,skipped);
+            int renamed=0,replaced=0;
+            try {
+                for(ExtractionPlan item:plans){
+                    targetEngine.visible(item.target);
+                    if(item.replace){item.backup=targetEngine.trash(item.target);replaced++;}
+                    Files.move(item.staged.toPath(),item.target.toPath());
+                    item.moved=true;
+                    if(item.renamed)renamed++;
+                }
+            }catch(IOException|RuntimeException failure){
+                // Best-effort rollback; old contents remain recoverable in the trash if rollback fails.
+                for(int i=plans.size()-1;i>=0;i--){
+                    ExtractionPlan item=plans.get(i);
+                    try{
+                        if(item.moved)Files.move(item.target.toPath(),item.staged.toPath());
+                        if(item.backup!=null)targetEngine.restore(item.backup);
+                    }catch(IOException|RuntimeException rollback){failure.addSuppressed(rollback);}
+                }
+                if(failure.getSuppressed().length>0)throw new IOException("Çıkartma tamamlanamadı; bazı öğeler hedefte veya geri dönüşüm kutusunda kalmış olabilir.",failure);
+                throw failure;
+            }
+            File location=folder!=null&&!plans.isEmpty()?plans.get(0).target:requested;
+            return new Extraction(location,plans.size(),skipped[0],renamed,replaced);
+        }finally{if(staging.exists())removeTree(staging);}
+    }
+    private void unpack(File source,File staging,File dir) throws IOException {
         long limit=Math.min(MAX_UNPACK,Math.max(0,dir.getUsableSpace()-32L*1024*1024)); long total=0;
         int entries=0;
-        try {
-            try(ZipInputStream zip=new ZipInputStream(new BufferedInputStream(new FileInputStream(source)))) {
+        try(ZipInputStream zip=new ZipInputStream(new BufferedInputStream(new FileInputStream(source)))) {
                 ZipEntry e;
                 while((e=zip.getNextEntry())!=null) {
                     if(++entries>MAX_ENTRIES) throw new IOException("Arşiv çok fazla öğe içeriyor");
@@ -266,8 +370,6 @@ public final class FileEngine {
                     zip.closeEntry();
                 }
             }
-            if(entries==0) throw new IOException("Geçerli, boş olmayan ZIP bulunamadı");
-            return Files.move(staging.toPath(),out.toPath()).toFile();
-        } finally { if(staging.exists()) removeTree(staging); }
+        if(entries==0) throw new IOException("Geçerli, boş olmayan ZIP bulunamadı");
     }
 }

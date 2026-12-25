@@ -10,7 +10,7 @@ android {
         applicationId = "com.tk.dosyoneticisi"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
+        versionCode = 4
         versionName = "1.0.0"
     }
     val signingPath = System.getenv("TK_KEYSTORE_PATH")
@@ -50,4 +50,6 @@ dependencies {
     implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+    implementation("commons-net:commons-net:3.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 }

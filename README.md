@@ -61,3 +61,14 @@ Aynı anahtar sonraki tüm sürümlerde korunmalıdır. Bu aşamada anahtar olu�
 ### Build 3 bağımlılıkları
 
 Shizuku API (MIT), libadb-android 3.1.1 (Apache-2.0 veya GPL-3.0-or-later; bağımlılık lisansları dahil dağıtım öncesi doğrulama gerekli), Conscrypt ve Bouncy Castle, Google ML Kit Selfie Segmentation (paketlenmiş model). LibADB upstream güvenlik denetimi yapılmadığını belirtir; bu nedenle gelişmiş erişim deneyseldir ve yalnız bu cihaza/kısıtlı görevlerde açılır. ML Kit portre modeli generik nesne-gökyüzü segmentasyonu değildir.
+
+## Build 4
+
+- Fotoğraf görüntüleyici artık ayrı: paylaş, düzenle, favori, geri dönüşüm, diğer işlemler için erişilebilir simgeler; yakınlaştırma, resimler arasında kaydırma/geçiş. Düzenleme yalnız kalemden açılır; simgeli araçlar, yazı ekleme ve kopya kaydetme. Orijinal değişmez.
+- Nesne kaldırma, bulanık komşu piksel ortalaması yerine kaynak görüntüden eşleşen gerçek doku parçalarını kopyalar (yerel yama onarımı, üretken yapay zekâ değil; büyük/karmaşık nesneler için sonuç değişebilir).
+- Gökyüzü efektleri seçime ve yoğunluğa göre canlı önizlenir; önce/sonra ve otomatik algılama başarısız olursa fırçayla seçim var. Yerel renk/bulut efekti, gerçek gökyüzü fotoğrafı veya generatif model değil.
+- ZIP açarken buraya, arşiv adlı klasöre veya farklı erişilebilir konuma çıkartma; yeni ad, atla veya eski öğeyi geri dönüşüme taşıyarak değiştir. Çıkartma önce hedef depolamada geçici alana yapılır, korumalı yol ve kaynak arşiv değiştirilemez. Birleştirme sırasında hata olursa geri alma denenir; sistem/depolama hataları tam atomiklik garantisi vermez.
+- Üst menüde Dosyaları aktar: standart Android tek/çoklu paylaşım seçicisi; cihazda kurulu uygun uygulamalar görüntülenir. Klasörleri önce ZIP yapmak gerekir. Bazı çıkarılabilir depolama yolları mevcut FileProvider kapsamı dışında olabilir.
+- FTP sunucu: aynı Wi-Fi IPv4 alt ağında, seçilen klasör, rastgele oturum parolası, pasif veri bağlantısı, varsayılan salt okunur; istenirse yeni dosya/klasör yükleme (üzerine yazma ve silme yok). Düz FTP şifreli değildir; yalnız güvenilen ağlarda kullanın. Ekrandan ayrılınca sunucu kapatılır.
+- FTP istemci: Apache Commons Net 3.11.1, FTPS (sistem sertifika doğrulaması ve sunucu adı kontrolü) veya açık onayla FTP; uzak listeleme, dosya yükleme/indirme. Uzak çakışma kontrolü FTP protokolü gereği atomik değildir. Parola kaydedilmez. Yerel dosya üzerine yazılmaz. SFTP değildir.
+- Yeni JVM testleri: ZIP hedef/çakışma/korumalı yollar, sentetik doku onarımı, yerel FTP oturum/transfer/erişim sınırı (IPv4 arayüzü varsa). Android cihaz uyumluluğu ve gerçek fotoğraf kalitesi fiziksel cihazda doğrulanmalı. Sanal telefon ve yayınlama yok.

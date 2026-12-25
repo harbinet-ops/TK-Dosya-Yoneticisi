@@ -33,7 +33,7 @@ jobs:
       - name: Upload test APK (not a release)
         uses: actions/upload-artifact@v4
         with:
-          name: TK-Dosya-Yoneticisi-1.0.0-Build-3-test
+          name: TK-Dosya-Yoneticisi-1.0.0-Build-4-test
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 5
       - name: Signed APK (only if permanent key configured)

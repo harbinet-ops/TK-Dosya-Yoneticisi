@@ -6,6 +6,9 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -31,7 +34,7 @@ import kotlin.math.min
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit,onShare:()->Unit,onPrevious:(()->Unit)?=null,onNext:(()->Unit)?=null){
+fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var bitmap by remember(file.path){mutableStateOf<Bitmap?>(null)}
@@ -52,7 +55,28 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit,onShare:()->Unit,o
     var skyStyle by remember{mutableIntStateOf(1)}
     var strength by remember{mutableFloatStateOf(.9f)}
     var png by remember{mutableStateOf(false)}
+    var overlayText by remember{mutableStateOf("")}
+    var textX by remember{mutableFloatStateOf(.5f)}
+    var textY by remember{mutableFloatStateOf(.5f)}
+    var textSize by remember{mutableFloatStateOf(.08f)}
+    var textWhite by remember{mutableStateOf(true)}
+    var showOriginalSky by remember{mutableStateOf(false)}
+    var marking by remember{mutableStateOf(false)}
+    var skyPreview by remember{mutableStateOf<Pair<SkyRequest,Bitmap>?>(null)}
+    var skyError by remember{mutableStateOf<String?>(null)}
     val marks=remember{mutableStateListOf<BrushMark>()}
+    val skyRequest=if(tool=="Gökyüzü")bitmap?.let{SkyRequest(it,skyStyle,strength,marks.toList())}else null
+    val preview=skyPreview?.takeIf{it.first==skyRequest}?.second
+    LaunchedEffect(skyRequest){
+        skyPreview=null;skyError=null
+        val request=skyRequest?:return@LaunchedEffect
+        delay(180)
+        try{
+            val result=withContext(Dispatchers.Default){GalleryEffects.sky(request.source,request.style,request.marks,request.strength)}
+            skyPreview=request to result
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){skyError=e.message?:"Gökyüzü önizlenemedi"}
+    }
     LaunchedEffect(file.path){
         try{val decoded=withContext(Dispatchers.IO){GalleryEffects.decode(file)};bitmap=decoded;original=decoded;if(decoded==null)message="Resim açılamadı"}
         catch(e:Exception){message=e.message?:"Resim açılamadı"}
@@ -94,12 +118,11 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit,onShare:()->Unit,o
     Dialog(onDismissRequest={if(!busy)onClose()},properties=DialogProperties(usePlatformDefaultWidth=false)){
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize()){
-                TopAppBar(title={Text(if(tool=="Görüntüle")file.name else "TK Fotoğraf Düzenleyici",maxLines=1)},navigationIcon={IconButton(onClick=onClose,enabled=!busy){Icon(Icons.Default.Close,"Kapat")}},actions={
+                TopAppBar(title={Text("TK Fotoğraf Düzenleyici",maxLines=1)},navigationIcon={IconButton(onClick=onClose,enabled=!busy){Icon(Icons.Default.ArrowBack,"Fotoğrafa dön")}},actions={
                     IconButton(enabled=history.isNotEmpty()&&!busy,onClick={bitmap=history.last();history=history.dropLast(1);marks.clear()}){Icon(Icons.Default.Undo,"Geri al")}
-                    IconButton(enabled=!busy,onClick=onShare){Icon(Icons.Default.Share,"Orijinali paylaş")}
                 })
                 Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF171B23)),contentAlignment=Alignment.Center){
-                    val b=bitmap
+                    val b=if(tool=="Gökyüzü"&&!showOriginalSky&&!marking)preview?:bitmap else bitmap
                     if(b==null)Text(message?:"Fotoğraf yükleniyor…",color=Color.White)
                     else BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
                         val ratio=b.width.toFloat()/b.height
@@ -110,16 +133,17 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit,onShare:()->Unit,o
                             if(tool=="Nesne kaldır"||tool=="Gökyüzü"){
                                 val brush=radius
                                 Canvas(Modifier.fillMaxSize()
-                                    .pointerInput(tool,brush,b){detectDragGestures(onDragStart={p->
+                                    .pointerInput(tool,brush,bitmap){detectDragGestures(onDragStart={p->
+                                        marking=true
                                         marks.add(BrushMark((p.x/size.width).coerceIn(0f,1f),(p.y/size.height).coerceIn(0f,1f),brush,true))
-                                    }){change,_->
+                                    },onDragEnd={marking=false},onDragCancel={marking=false}){change,_->
                                         change.consume()
                                         val p=change.position
                                         marks.add(BrushMark((p.x/size.width).coerceIn(0f,1f),(p.y/size.height).coerceIn(0f,1f),brush,false))
                                     }}
-                                    .pointerInput(tool,brush,b){detectTapGestures{p->marks.add(BrushMark((p.x/size.width).coerceIn(0f,1f),(p.y/size.height).coerceIn(0f,1f),brush,true))}}){
+                                    .pointerInput(tool,brush,bitmap){detectTapGestures{p->marks.add(BrushMark((p.x/size.width).coerceIn(0f,1f),(p.y/size.height).coerceIn(0f,1f),brush,true))}}){
                                     var last:BrushMark?=null
-                                    for(mark in marks){
+                                    for(mark in if(tool=="Gökyüzü"&&!marking&&preview!=null)emptyList() else marks){
                                         val pos=Offset(mark.x*size.width,mark.y*size.height);val r=mark.radius*min(size.width,size.height)
                                         val prev=last
                                         if(prev!=null&&!mark.start)drawLine(Color(0x88FF4848),Offset(prev.x*size.width,prev.y*size.height),pos,2*r,StrokeCap.Round)
@@ -144,9 +168,18 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit,onShare:()->Unit,o
                 }
                 if(message!=null)Text(message!!,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
                 Column(Modifier.fillMaxWidth().heightIn(max=280.dp).verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        listOf("Görüntüle","Döndür","Kırp","Renk","Filtreler","Nesne kaldır","AI Arka plan","Gökyüzü").forEach{t->
-                            FilterChip(selected=tool==t,enabled=!busy,onClick={tool=t;marks.clear();message=null},label={Text(t)})
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        listOf("Kırp" to Icons.Default.Crop,"Döndür" to Icons.Default.RotateRight,"Renk" to Icons.Default.Tune,
+                            "Filtreler" to Icons.Default.Palette,"Nesne kaldır" to Icons.Default.AutoFixHigh,"AI Arka plan" to Icons.Default.Person,
+                            "Gökyüzü" to Icons.Default.Cloud,"Yazı" to Icons.Default.Title).forEach{(t,icon)->
+                            val active=tool==t
+                            Column(Modifier.width(76.dp).clip(RoundedCornerShape(14.dp))
+                                .background(if(active)MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                .clickable(enabled=!busy){tool=if(active)"Görüntüle" else t;marks.clear();marking=false;message=null;showOriginalSky=false}
+                                .padding(vertical=9.dp,horizontal=3.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                                Icon(icon,t,tint=if(active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,modifier=Modifier.size(25.dp))
+                                Text(t,style=MaterialTheme.typography.labelSmall,textAlign=TextAlign.Center,maxLines=2)
+                            }
                         }
                     }
                     when(tool){
@@ -176,7 +209,7 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit,onShare:()->Unit,o
                             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedButton(enabled=!busy,onClick={edit{GalleryEffects.adjust(it,.02f,1.05f,.95f,.7f)}}){Text("Sıcak")};OutlinedButton(enabled=!busy,onClick={edit{GalleryEffects.adjust(it,.02f,1.1f,1f,-.65f)}}){Text("Soğuk")}}
                         }
                         "Nesne kaldır"->{
-                            Text("Kaldırılacak nesneyi fırçayla boyayın. Yerel komşu piksel doldurma, küçük nesneler için deneysel; üretken AI değildir.")
+                            Text("Nesneyi kenarlarıyla birlikte boyayın. Doku onarımı çevredeki gerçek görüntü parçalarını kullanır; küçük alanları ayrı ayrı silmek daha iyi sonuç verir.")
                             Text("Fırça boyutu");Slider(radius,{radius=it},valueRange=.008f.. .14f,enabled=!busy)
                             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Button(enabled=marks.isNotEmpty()&&!busy,onClick={val selection=marks.toList();edit{GalleryEffects.erase(it,selection)}}){Text("Nesne kaldır")};OutlinedButton(enabled=!busy,onClick={marks.clear()}){Text("Maskeyi temizle")}}
                         }
@@ -185,20 +218,28 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit,onShare:()->Unit,o
                             Button(enabled=!busy,onClick={png=true;edit{GalleryEffects.removePortraitBackground(it)}}){Text("Arka planı kaldır (AI)")}
                         }
                         "Gökyüzü"->{
-                            Text("Otomatik renk seçimi veya fırçayla işaretlenen gökyüzüne yerel bulut/renk efekti. Üretken AI modeli değildir.")
-                            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){GalleryEffects.skyNames.forEachIndexed{i,label->FilterChip(selected=skyStyle==i,onClick={skyStyle=i},label={Text(label)})}}
-                            Text("Efekt yoğunluğu");Slider(strength,{strength=it},valueRange=.1f..1f,enabled=!busy)
-                            Text("Fırça boyutu");Slider(radius,{radius=it},valueRange=.008f.. .14f,enabled=!busy)
-                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Button(enabled=!busy,onClick={val s=skyStyle;val m=marks.toList();val t=strength;edit{GalleryEffects.sky(it,s,m,t)}}){Text("Gökyüzünü uygula")};OutlinedButton(enabled=!busy,onClick={marks.clear()}){Text("Maskeyi temizle")}}
-                        }
-                        else->{
-                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                                IconButton(enabled=onPrevious!=null&&history.isEmpty()&&!busy,onClick={onPrevious?.invoke()}){Icon(Icons.Default.ChevronLeft,"Önceki resim")}
-                                Text("Tüm resimler / albüm",Modifier.align(Alignment.CenterVertically))
-                                IconButton(enabled=onNext!=null&&history.isEmpty()&&!busy,onClick={onNext?.invoke()}){Icon(Icons.Default.ChevronRight,"Sonraki resim")}
+                            Text("Efekt seçildiğinde fotoğrafta canlı önizlenir. Gerekirse gökyüzünü fırçayla işaretleyin.")
+                            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){GalleryEffects.skyNames.forEachIndexed{i,label->FilterChip(selected=skyStyle==i,onClick={skyStyle=i;showOriginalSky=false},label={Text(label)})}}
+                            if(skyRequest!=null&&preview==null&&skyError==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+                            skyError?.let{Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)}
+                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                FilterChip(selected=showOriginalSky,onClick={showOriginalSky=!showOriginalSky},label={Text(if(showOriginalSky)"Önce (orijinal)" else "Sonra (önizleme)")})
+                                TextButton(enabled=!busy&&marks.isNotEmpty(),onClick={marks.clear()}){Text("Maskeyi temizle")}
                             }
-                            Text("Düzenleme aracı seçin. Orijinal dosya değiştirilmez.")
+                            Text("Efekt yoğunluğu");Slider(strength,{strength=it;showOriginalSky=false},valueRange=.1f..1f,enabled=!busy)
+                            Text("Fırça boyutu");Slider(radius,{radius=it},valueRange=.008f.. .14f,enabled=!busy)
+                            Button(enabled=!busy&&preview!=null,onClick={val result=preview?:return@Button;tool="Görüntüle";edit{result}}){Text("Gökyüzünü uygula")}
+                            Text("Yerel renk ve bulut efektidir; üretken yapay zekâ değildir.",style=MaterialTheme.typography.labelSmall)
                         }
+                        "Yazı"->{
+                            OutlinedTextField(value=overlayText,onValueChange={overlayText=it.take(180)},label={Text("Yazı")},modifier=Modifier.fillMaxWidth())
+                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){FilterChip(selected=textWhite,onClick={textWhite=true},label={Text("Beyaz")});FilterChip(selected=!textWhite,onClick={textWhite=false},label={Text("Siyah")})}
+                            Text("Boyut");Slider(textSize,{textSize=it},valueRange=.02f.. .15f)
+                            Text("Yatay");Slider(textX,{textX=it},valueRange=.05f.. .95f)
+                            Text("Dikey");Slider(textY,{textY=it},valueRange=.05f.. .95f)
+                            Button(enabled=!busy&&overlayText.isNotBlank(),onClick={val t=overlayText;val x=textX;val y=textY;val z=textSize;val white=textWhite;edit{GalleryEffects.addText(it,t,x,y,z,white)}}){Text("Yazıyı ekle")}
+                        }
+                        else->Text("Bir araç seçin. Orijinal fotoğraf korunur.",style=MaterialTheme.typography.bodySmall)
                     }
                 }
                 HorizontalDivider()
@@ -212,3 +253,5 @@ fun GalleryEditor(file:File,onClose:()->Unit,onSaved:()->Unit,onShare:()->Unit,o
         }
     }
 }
+
+private data class SkyRequest(val source:Bitmap,val style:Int,val strength:Float,val marks:List<BrushMark>)

@@ -144,6 +144,8 @@ private fun TKApp(requestPage:String) {
     var scanError by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var photo by remember { mutableStateOf<File?>(null) }
+    var photoEditing by remember { mutableStateOf(false) }
+    var zipRequest by remember { mutableStateOf<File?>(null) }
     var trash by remember { mutableStateOf(emptyList<TrashRow>()) }
     var stats by remember { mutableStateOf(emptyMap<String,Long>()) }
     var menu by remember { mutableStateOf(false) }
@@ -160,7 +162,7 @@ private fun TKApp(requestPage:String) {
     val scope=rememberCoroutineScope()
     val snackbar=remember { SnackbarHostState() }
     fun toast(message:String) { scope.launch { snackbar.showSnackbar(message) } }
-    fun changePage(p:String) { if(busy) return; page=p; selected=emptySet(); category=null; query=""; photo=null
+    fun changePage(p:String) { if(busy) return; page=p; selected=emptySet(); category=null; query=""; photo=null;photoEditing=false
         if(p=="Galeri"){galleryTab="Tüm resimler";galleryAlbum=null;sort="Tarih";ascending=false}
     }
     fun openFolder(f:File) {
@@ -194,12 +196,27 @@ private fun TKApp(requestPage:String) {
             context.startActivity(Intent.createChooser(intent,if(share) "Paylaş" else "Birlikte aç"))
         } catch(e:Exception) { error="Dosya açılamadı: "+(e.message ?: "") }
     }
+    fun transfer(items:List<File>) {
+        try{
+            if(items.any{!it.isFile}||items.isEmpty())throw IllegalArgumentException("Aktarmak için dosya seçin; klasörleri önce ZIP haline getirin.")
+            val uris=ArrayList(items.map{f->DeviceStorage.engine(context,f).accessible(f);FileProvider.getUriForFile(context,context.packageName+".files",f)})
+            val types=items.map{MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext(it))?:"application/octet-stream"}.distinct()
+            val mime=if(types.size==1)types.first() else if(types.map{it.substringBefore("/")}.distinct().size==1)types.first().substringBefore("/")+"/*" else "*/*"
+            val intent=Intent(if(uris.size==1)Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply{
+                type=mime
+                if(uris.size==1)putExtra(Intent.EXTRA_STREAM,uris.first()) else putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris)
+                clipData=ClipData.newUri(context.contentResolver,"TK Dosyaları",uris.first()).apply{uris.drop(1).forEach{addItem(ClipData.Item(it))}}
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent,"Dosyaları aktar"))
+        }catch(e:Exception){error=e.message?:"Dosyalar aktarılamadı"}
+    }
     fun open(f:File) {
         when {
             f.name in listOf("obb","data") && f.parentFile?.name=="Android" -> openFolder(f)
             f.isDirectory -> openFolder(f)
-            ext(f) in imageExt -> photo=f
-            ext(f)=="zip" -> begin("ZIP çıkart",listOf(f),f.nameWithoutExtension)
+            ext(f) in imageExt -> {photoEditing=false;photo=f}
+            ext(f)=="zip" -> zipRequest=f
             else -> shareFile(f)
         }
     }
@@ -208,7 +225,7 @@ private fun TKApp(requestPage:String) {
         roots=DeviceStorage.roots(context)
         scanError=null; visited=0
         if(!permission) { files=emptyList(); trash=emptyList(); return@LaunchedEffect }
-        if(page=="Ana sayfa" || page=="Ayarlar" || page=="Cihaz bilgileri" || page=="Gelişmiş erişim") return@LaunchedEffect
+        if(page=="Ana sayfa" || page=="Ayarlar" || page=="Cihaz bilgileri" || page=="Gelişmiş erişim" || page=="FTP") return@LaunchedEffect
         scanning=true; files=emptyList()
         try {
             val job=coroutineContext.job
@@ -275,7 +292,7 @@ private fun TKApp(requestPage:String) {
     BackHandler(enabled=photo!=null || selected.isNotEmpty() || page!="Ana sayfa") {
         if(busy) return@BackHandler
         when {
-            photo!=null -> photo=null
+            photo!=null -> if(photoEditing)photoEditing=false else photo=null
             selected.isNotEmpty() -> selected=emptySet()
             page=="Galeri" && galleryAlbum!=null -> galleryAlbum=null
             page=="Dosyalar" && current !in roots -> current=current.parentFile ?: roots.first()
@@ -317,9 +334,10 @@ private fun TKApp(requestPage:String) {
                                     DropdownMenuItem(text={Text("Yeniden adlandır")},onClick={menu=false;begin("Yeniden adlandır",chosen,f.name)})
                                     if(page!="Galeri") DropdownMenuItem(text={Text("Favorilere ekle / kaldır")},onClick={favorites=if(f.path in favorites)favorites-f.path else favorites+f.path;prefs.edit().putStringSet("favorites",favorites).apply();menu=false;selected=emptySet();refresh++})
                                     if(f.isFile) DropdownMenuItem(text={Text("Paylaş")},onClick={menu=false;shareFile(f,true)})
-                                    if(ext(f)=="zip") DropdownMenuItem(text={Text("ZIP çıkart")},onClick={menu=false;begin("ZIP çıkart",chosen,f.nameWithoutExtension)})
+                                    if(f.isFile&&ext(f)=="zip") DropdownMenuItem(text={Text("ZIP çıkart")},onClick={menu=false;zipRequest=f})
                                     DropdownMenuItem(text={Text("Özellikler")},onClick={menu=false;info="${f.name}\n${f.path}\n${if(f.isFile)formatSize(f.length()) else "Klasör"}"})
                                 }
+                                DropdownMenuItem(text={Text("Dosyaları aktar")},leadingIcon={Icon(Icons.Default.Share,null)},onClick={menu=false;transfer(chosen)})
                                 DropdownMenuItem(text={Text("ZIP oluştur")},onClick={menu=false;begin("ZIP oluştur",chosen,if(chosen.size==1) chosen.first().nameWithoutExtension else "Dosyalarım")})
                                 DropdownMenuItem(text={Text("Geri dönüşüm kutusuna taşı",color=MaterialTheme.colorScheme.error)},onClick={menu=false;begin("Sil",chosen)})
                             } else {
@@ -327,6 +345,8 @@ private fun TKApp(requestPage:String) {
                                 DropdownMenuItem(text={Text("Yenile")},onClick={refresh++;menu=false})
                                 DropdownMenuItem(text={Text("Cihaz bilgileri")},onClick={menu=false;changePage("Cihaz bilgileri")})
                                 DropdownMenuItem(text={Text("Depolama analizi")},onClick={menu=false;changePage("Analiz")})
+                                DropdownMenuItem(text={Text("Dosyaları aktar")},leadingIcon={Icon(Icons.Default.Share,null)},onClick={menu=false;changePage("Dosyalar");toast("Aktarmak istediğin dosyaya basılı tut; seçtikten sonra menüden Dosyaları aktar'a bas.")})
+                                DropdownMenuItem(text={Text("FTP")},leadingIcon={Icon(Icons.Default.Wifi,null)},onClick={menu=false;changePage("FTP")})
                                 DropdownMenuItem(text={Text("Gelişmiş erişim")},onClick={menu=false;advancedPath="";changePage("Gelişmiş erişim")})
                             }
                         }
@@ -505,6 +525,7 @@ private fun TKApp(requestPage:String) {
                         }
                         if(scanError!=null)item{Text(scanError!!)}
                     }
+                    "FTP" -> FtpScreen(roots)
                     "Gelişmiş erişim" -> AdvancedAccessScreen(advancedPath){changePage("Ana sayfa")}
                     "Cihaz bilgileri" -> DeviceInfo(permission,roots)
                     "Ayarlar" -> SettingsPage(theme, {theme=it;prefs.edit().putString("theme",it).apply()},hidden,{hidden=it;prefs.edit().putBoolean("hidden",it).apply()},thumbs,{thumbs=it;prefs.edit().putBoolean("thumbs",it).apply()},showExt,{showExt=it;prefs.edit().putBoolean("extensions",it).apply()},permission,{requestAccess()})
@@ -512,7 +533,7 @@ private fun TKApp(requestPage:String) {
             }
         }
         dialog?.let { d ->
-            val requiresName=d.action in listOf("ZIP oluştur","ZIP çıkart","Yeniden adlandır","Klasör oluştur","Albüm oluştur")
+            val requiresName=d.action in listOf("ZIP oluştur","Yeniden adlandır","Klasör oluştur","Albüm oluştur")
             AlertDialog(onDismissRequest={dialog=null},title={Text(d.action)},text={
                 if(requiresName) Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     Text(if(d.action=="ZIP oluştur")"Orijinal dosyalar korunur, arşiv kaynakların bulunduğu klasöre kaydedilir." else "Hedef ad aynı isimde başka bir öğeyle çakışmamalı.")
@@ -537,7 +558,6 @@ private fun TKApp(requestPage:String) {
                             val first=chosen.first(); val dest=first.parentFile ?: error("Hedef yok")
                             DeviceStorage.engine(context,first).zip(chosen,dest,if(n.endsWith(".zip",true))n else "$n.zip")
                         }
-                        "ZIP çıkart" -> { val f=chosen.first(); DeviceStorage.engine(context,f).unzip(f,f.parentFile ?: error("Hedef yok"),n) }
                         "Sil" -> chosen.forEach{DeviceStorage.engine(context,it).trash(it)}
                         "Kalıcı sil" -> snapshotTrash.filter{it.item.container in chosen}.forEach{it.engine.purge(it.item)}
                         "Kutuyu boşalt" -> snapshotTrash.forEach{it.engine.purge(it.item)}
@@ -557,14 +577,40 @@ private fun TKApp(requestPage:String) {
                 }){Column{Text(File(target).name);Text(target,style=MaterialTheme.typography.labelSmall)}}
             }}
         },confirmButton={},dismissButton={TextButton(onClick={galleryAlbumMove=false}){Text("Vazgeç")}})
-        error?.let { message -> AlertDialog(onDismissRequest={error=null},title={Text("İşlem tamamlanamadı")},text={Text(message)},confirmButton={TextButton(onClick={error=null}){Text("Tamam")}}) }
-        info?.let { message -> AlertDialog(onDismissRequest={info=null},title={Text("Dosya bilgileri")},text={Text(message)},confirmButton={TextButton(onClick={info=null}){Text("Kapat")}}) }
+        zipRequest?.let { archive ->
+            ZipExtractDialog(archive,roots,hidden,onDismiss={zipRequest=null}){dir,folder,conflict->
+                zipRequest=null
+                if(!busy){
+                    busy=true
+                    scope.launch{
+                        try{
+                            val result=withContext(Dispatchers.IO){
+                                DeviceStorage.engine(context,archive).unzipTo(archive,DeviceStorage.engine(context,dir),dir,folder,conflict)
+                            }
+                            selected=emptySet();refresh++
+                            info="Hedef: "+result.location.path+"\nÇıkartılan öğe grubu: "+result.extracted+"\nAtlanan: "+result.skipped+"\nYeni ad verilen: "+result.renamed+"\nDeğiştirilen: "+result.replaced
+                        }catch(e:CancellationException){throw e}
+                        catch(e:Exception){error=e.message?:"Arşiv çıkartılamadı";refresh++}
+                        finally{busy=false}
+                    }
+                }
+            }
+        }
         photo?.let { f -> key(f.path) {
-            val position=sorted.indexOf(f)
-            GalleryEditor(f,onClose={photo=null},onSaved={refresh++;toast("Kopya kaydedildi")},onShare={shareFile(f,true)},
-                onPrevious=if(page=="Galeri"&&position>0){{photo=sorted[position-1]}}else null,
-                onNext=if(page=="Galeri"&&position>=0&&position<sorted.lastIndex){{photo=sorted[position+1]}}else null)
+            if(photoEditing)GalleryEditor(f,onClose={photoEditing=false},onSaved={refresh++;android.widget.Toast.makeText(context,"Kopya kaydedildi",android.widget.Toast.LENGTH_SHORT).show()})
+            else{
+                val sequence=sorted.filter{it.isFile&&ext(it) in imageExt}
+                val position=sequence.indexOf(f)
+                GalleryViewer(f,f.path in favorites,onClose={photo=null},onEdit={photoEditing=true},onShare={shareFile(f,true)},
+                    onFavorite={favorites=if(f.path in favorites)favorites-f.path else favorites+f.path;prefs.edit().putStringSet("favorites",favorites).apply()},
+                    onDelete={photo=null;runOp("Fotoğraf geri dönüşüm kutusuna taşındı"){DeviceStorage.engine(context,f).trash(f)}},
+                    onExternal={shareFile(f)},
+                    onPrevious=if(position>0){{photo=sequence[position-1]}}else null,
+                    onNext=if(position>=0&&position<sequence.lastIndex){{photo=sequence[position+1]}}else null)
+            }
         } }
+        error?.let { message -> AlertDialog(onDismissRequest={error=null},title={Text("İşlem tamamlanamadı")},text={Text(message)},confirmButton={TextButton(onClick={error=null}){Text("Tamam")}}) }
+        info?.let { message -> AlertDialog(onDismissRequest={info=null},title={Text("İşlem bilgileri")},text={Text(message)},confirmButton={TextButton(onClick={info=null}){Text("Kapat")}}) }
     }
 }
 
