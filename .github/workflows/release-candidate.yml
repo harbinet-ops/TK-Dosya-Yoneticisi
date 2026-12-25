@@ -12,7 +12,7 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -26,13 +26,19 @@ jobs:
         run: bash tests/run.sh
       - name: Get verified offline models
         run: bash scripts/fetch_ai_models.sh
-      - name: Assemble non-debuggable release (unsigned; no secrets)
+      - name: Assemble Universal and ARM64 releases (unsigned; no secrets)
+        shell: bash
         run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/tk-unsigned"
           gradle --no-daemon :app:assembleRelease :app:lintRelease || {
             find app/build -name 'lint-results-release.txt' -exec cat {} \;
             exit 1
           }
-      - name: Verify alignment and prepare offline signing kit
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/tk-unsigned/Universal.apk"
+          gradle --no-daemon :app:assembleRelease -PtkArm64=true
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/tk-unsigned/ARM64.apk"
+      - name: Verify architecture and alignment; prepare offline signing kit
         shell: bash
         run: |
           set -euo pipefail
@@ -40,25 +46,41 @@ jobs:
           if [[ ! -x "$tools/zipalign" || ! -f "$tools/lib/apksigner.jar" ]]; then
             sdkmanager "build-tools;35.0.0"
           fi
-          mkdir -p "$RUNNER_TEMP/tk-candidate"
           out="$RUNNER_TEMP/tk-candidate"
-          apk=app/build/outputs/apk/release/app-release-unsigned.apk
-          test -f "$apk"
-          # The APK must be unsigned before alignment and offline signing.
-          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then
-            echo "Unexpected pre-signed APK" >&2; exit 1
-          fi
-          "$tools/aapt" dump badging "$apk" > "$out/APK-manifest.txt"
-          grep -F "package: name='com.tk.dosyoneticisi'" "$out/APK-manifest.txt"
-          code="$(sed -n "s/^package: .*versionCode='\([0-9][0-9]*\)'.*/\1/p" "$out/APK-manifest.txt")"
-          version="$(sed -n "s/^package: .*versionName='\([0-9][0-9.]*\)'.*/\1/p" "$out/APK-manifest.txt")"
-          [[ "$code" =~ ^[0-9]+$ && "$version" =~ ^[0-9.]+$ ]]
-          candidate="$out/TK-Dosya-Yoneticisi-${version}-Build-${code}-unsigned.apk"
-          "$tools/zipalign" -f -P 16 4 "$apk" "$candidate"
-          "$tools/zipalign" -c -P 16 4 "$candidate"
-          if grep -q '^application-debuggable' "$out/APK-manifest.txt"; then
-            echo "Unexpected debuggable release" >&2; exit 1
-          fi
+          mkdir -p "$out"
+          for variant in Universal ARM64; do
+            apk="$RUNNER_TEMP/tk-unsigned/$variant.apk"
+            test -f "$apk"
+            if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then
+              echo "Unexpected pre-signed APK" >&2; exit 1
+            fi
+            "$tools/aapt" dump badging "$apk" > "$out/APK-manifest-$variant.txt"
+            grep -F "package: name='com.tk.dosyoneticisi'" "$out/APK-manifest-$variant.txt"
+            code="$(sed -n "s/^package: .*versionCode='\([0-9][0-9]*\)'.*/\1/p" "$out/APK-manifest-$variant.txt")"
+            version="$(sed -n "s/^package: .*versionName='\([0-9][0-9.]*\)'.*/\1/p" "$out/APK-manifest-$variant.txt")"
+            [[ "$code" =~ ^[0-9]+$ && "$version" =~ ^[0-9.]+$ ]]
+            if grep -q '^application-debuggable' "$out/APK-manifest-$variant.txt"; then
+              echo "Unexpected debuggable release" >&2; exit 1
+            fi
+            candidate="$out/TK-Dosya-Yoneticisi-${version}-Build-${code}-$variant-unsigned.apk"
+            "$tools/zipalign" -f -P 16 4 "$apk" "$candidate"
+            "$tools/zipalign" -c -P 16 4 "$candidate"
+          done
+          python3 - "$out" <<'PYTHON'
+          import pathlib, sys, zipfile
+          root = pathlib.Path(sys.argv[1])
+          for variant, expected in [
+              ("Universal", {"arm64-v8a","armeabi-v7a","x86","x86_64"}),
+              ("ARM64", {"arm64-v8a"})]:
+              apk, = root.glob(f"*-{variant}-unsigned.apk")
+              with zipfile.ZipFile(apk) as z:
+                  abis = {i.filename.split("/")[1] for i in z.infolist()
+                          if i.filename.startswith("lib/") and i.filename.endswith(".so")}
+                  assert abis == expected, (variant, abis)
+                  assert "assets/models/migan_pipeline_v2.onnx" in z.namelist()
+                  assert "assets/models/magic_touch.tflite" in z.namelist()
+                  print(variant, sorted(abis), apk.stat().st_size)
+          PYTHON
           cp "$tools/lib/apksigner.jar" "$out/apksigner.jar"
           printf '%s\n' "$GITHUB_SHA" > "$out/source-commit.txt"
           (cd "$out" && sha256sum *.apk apksigner.jar > SHA256SUMS)
