@@ -11,9 +11,9 @@ android {
         applicationId = "com.tk.dosyoneticisi"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
+        versionCode = 8
         if (tkArm64Only) ndk { abiFilters += "arm64-v8a" }
-        versionName = "1.0.1"
+        versionName = "1.0.2"
     }
     val signingPath = System.getenv("TK_KEYSTORE_PATH")
     if (!signingPath.isNullOrBlank()) {

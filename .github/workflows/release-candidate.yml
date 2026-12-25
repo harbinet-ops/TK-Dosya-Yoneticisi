@@ -82,6 +82,7 @@ jobs:
                   print(variant, sorted(abis), apk.stat().st_size)
           PYTHON
           cp "$tools/lib/apksigner.jar" "$out/apksigner.jar"
+          cp scripts/generate_update.py "$out/generate_update.py"
           printf '%s\n' "$GITHUB_SHA" > "$out/source-commit.txt"
           (cd "$out" && sha256sum *.apk apksigner.jar > SHA256SUMS)
       - name: Upload private unsigned candidate for owner-side signing

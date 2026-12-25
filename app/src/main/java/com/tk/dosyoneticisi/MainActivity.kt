@@ -207,7 +207,7 @@ private fun TKApp(requestPage:String) {
     fun fileDetails(f:File):String {
         val added=downloadDates[f.absolutePath]
         val date=if(added!=null)"\nİndirilenlere eklenme (Android kaydı): ${FileDates.format(added)}" else ""
-        return "${f.name}\n${f.path}\n${if(f.isFile)formatSize(f.length()) else "Klasör"}$date\nSon değiştirilme: ${FileDates.format(f.lastModified())}"
+        return "${f.name}\n${f.path}\nTür: ${if(f.isDirectory) "Klasör" else ext(f).ifBlank { "Dosya" }.uppercase(Locale.ROOT)}\n${if(f.isFile) "Boyut: ${formatSize(f.length())}" else "Klasör"}$date\nSon değiştirilme: ${FileDates.format(f.lastModified())}"
     }
     var update by remember { mutableStateOf<TkUpdate?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -247,17 +247,26 @@ private fun TKApp(requestPage:String) {
         } else { current=f;changePage("Dosyalar") }
     }
     fun begin(action:String,items:List<File>,suggestion:String="") { text=suggestion; dialog=ActionDialog(action,items,suggestion) }
-    fun runOp(success:String,operation:()->Unit) {
+    fun runOp(success:String,onSuccess:()->Unit={},operation:()->Unit) {
         if(busy) return
         busy=true
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { operation() }
                 selected=emptySet()
+                onSuccess()
                 refresh++
                 toast(success)
             } catch(e:Exception) { error=e.message ?: "İşlem tamamlanamadı"; refresh++ }
             finally { busy=false }
+        }
+    }
+    fun pasteInto(target:File) {
+        if(busy || clip.isEmpty())return
+        val sources=clip.toList();val moving=moveClip
+        menu=false
+        runOp("İşlem tamamlandı",onSuccess={clip=emptyList()}) {
+            sources.forEach { f -> val e=DeviceStorage.engine(context,f);if(moving)e.move(f,target) else e.copy(f,target) }
         }
     }
     fun shareFile(f:File,share:Boolean=false) {
@@ -297,6 +306,11 @@ private fun TKApp(requestPage:String) {
         }
     }
     fun toggle(f:File) { selected=if(f in selected) selected-f else selected+f }
+    fun showFileActions(f:File) {
+        if(busy)return
+        selected=selected+f
+        menu=true
+    }
     LaunchedEffect(permission,page,current,hidden,query,category,refresh) {
         roots=DeviceStorage.roots(context)
         scanError=null; visited=0
@@ -404,7 +418,12 @@ private fun TKApp(requestPage:String) {
                                     DropdownMenuItem(text={Text("Albüme taşı")},onClick={menu=false;galleryAlbumMove=true})
                                 }
                                 DropdownMenuItem(text={Text("Kopyala")},onClick={clip=chosen;moveClip=false;selected=emptySet();menu=false;toast("Hedef klasöre gidip Yapıştır'a basın")})
-                                DropdownMenuItem(text={Text("Taşı")},onClick={clip=chosen;moveClip=true;selected=emptySet();menu=false;toast("Hedef klasöre gidip Yapıştır'a basın")})
+                                DropdownMenuItem(text={Text("Kes (taşı)")},onClick={clip=chosen;moveClip=true;selected=emptySet();menu=false;toast("Hedef klasöre gidip Yapıştır'a basın")})
+                                 val pasteTarget=chosen.singleOrNull()?.let { if(it.isDirectory)it else it.parentFile }
+                                     ?: if(page=="Dosyalar")current else null
+                                 if(clip.isNotEmpty() && pasteTarget!=null) {
+                                     DropdownMenuItem(text={Text(if(chosen.singleOrNull()?.isDirectory==true)"Klasöre yapıştır" else "Yapıştır")},onClick={pasteInto(pasteTarget)})
+                                 }
                                 if(chosen.size==1) {
                                     val f=chosen.first()
                                     DropdownMenuItem(text={Text("Yeniden adlandır")},onClick={menu=false;begin("Yeniden adlandır",chosen,f.name)})
@@ -412,10 +431,10 @@ private fun TKApp(requestPage:String) {
                                     if(f.isFile) DropdownMenuItem(text={Text("Paylaş")},onClick={menu=false;shareFile(f,true)})
                                     if(f.isFile&&ext(f)=="zip") DropdownMenuItem(text={Text("ZIP çıkart")},onClick={menu=false;zipRequest=f})
                                     if(f.isFile&&ext(f)=="apk") DropdownMenuItem(text={Text("APK yükle")},leadingIcon={Icon(Icons.Default.Android,null)},onClick={menu=false;selected=emptySet();installApk(f)})
-                                    DropdownMenuItem(text={Text("Özellikler")},onClick={menu=false;info=fileDetails(f)})
+                                    DropdownMenuItem(text={Text("Ayrıntılar")},onClick={menu=false;info=fileDetails(f)})
                                 }
                                 DropdownMenuItem(text={Text("Dosyaları aktar")},leadingIcon={Icon(Icons.Default.Share,null)},onClick={menu=false;transfer(chosen)})
-                                DropdownMenuItem(text={Text("ZIP oluştur")},onClick={menu=false;begin("ZIP oluştur",chosen,if(chosen.size==1) chosen.first().nameWithoutExtension else "Dosyalarım")})
+                                DropdownMenuItem(text={Text("Sıkıştır (ZIP)")},onClick={menu=false;begin("ZIP oluştur",chosen,if(chosen.size==1) chosen.first().nameWithoutExtension else "Dosyalarım")})
                                 DropdownMenuItem(text={Text("Geri dönüşüm kutusuna taşı",color=MaterialTheme.colorScheme.error)},onClick={menu=false;begin("Sil",chosen)})
                             } else {
                                 DropdownMenuItem(text={Text(if(hidden)"Gizli dosyaları gizle" else "Gizli dosyaları göster")},onClick={hidden=!hidden;prefs.edit().putBoolean("hidden",hidden).apply();menu=false})
@@ -490,12 +509,7 @@ private fun TKApp(requestPage:String) {
                             }
                             if(clip.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
                                 Text("${clip.size} öğe • ${if(moveClip)"Taşı" else "Kopyala"}",Modifier.weight(1f))
-                                TextButton(enabled=!busy,onClick={
-                                    val sources=clip.toList();val target=current;val moving=moveClip
-                                    runOp("İşlem tamamlandı") {
-                                        sources.forEach { f -> val e=DeviceStorage.engine(context,f);if(moving)e.move(f,target) else e.copy(f,target) }
-                                    };clip=emptyList()
-                                }){Text("Yapıştır")}
+                                TextButton(enabled=!busy,onClick={pasteInto(current)}){Text("Yapıştır")}
                                 IconButton(onClick={clip=emptyList()}){Icon(Icons.Default.Close,"İptal")}
                             }
                         }
@@ -555,7 +569,7 @@ private fun TKApp(requestPage:String) {
                         else if(!scanning && scanError==null && sorted.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(if(page=="Arama" && query.isBlank() && category==null)"Dosya adı veya uzantısı yazın" else "Öğe bulunamadı")}
                         else if(page=="Galeri" || grid) LazyVerticalGrid(columns=GridCells.Adaptive(110.dp),contentPadding=PaddingValues(12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                             items(sorted,key={it.path}) { f ->
-                                Card(Modifier.combinedClickable(onClick={if(!busy){if(selected.isNotEmpty())toggle(f)else open(f)}},onLongClick={if(!busy)toggle(f)}),colors=CardDefaults.cardColors(containerColor=if(f in selected)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)) {
+                                Card(Modifier.combinedClickable(onClick={if(!busy){if(selected.isNotEmpty())toggle(f)else open(f)}},onLongClick={showFileActions(f)}),colors=CardDefaults.cardColors(containerColor=if(f in selected)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)) {
                                     Column(Modifier.fillMaxWidth().padding(10.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                                         FileThumb(f,thumbs,Modifier.fillMaxWidth().aspectRatio(1f)); Text(if(showExt||f.isDirectory)f.name else f.nameWithoutExtension,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelMedium)
                                         if(page!="Galeri"){
@@ -576,9 +590,9 @@ private fun TKApp(requestPage:String) {
                                         Text(dateLine(f),style=MaterialTheme.typography.bodySmall)
                                         if(page=="Arama"||page=="Favoriler")Text(f.parent.orEmpty(),style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                                     }
-                                },leadingContent={FileThumb(f,thumbs,Modifier.size(44.dp))},trailingContent={if(f in selected)Icon(Icons.Default.CheckCircle,"Seçili",tint=MaterialTheme.colorScheme.primary)else IconButton(onClick={toggle(f);menu=true},enabled=!busy){Icon(Icons.Default.MoreVert,"İşlemler")}},
+                                },leadingContent={FileThumb(f,thumbs,Modifier.size(44.dp))},trailingContent={if(f in selected)Icon(Icons.Default.CheckCircle,"Seçili",tint=MaterialTheme.colorScheme.primary)else IconButton(onClick={showFileActions(f)},enabled=!busy){Icon(Icons.Default.MoreVert,"İşlemler")}},
                                     colors=ListItemDefaults.colors(containerColor=if(f in selected)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.background),
-                                    modifier=Modifier.combinedClickable(onClick={if(!busy){if(selected.isNotEmpty()) toggle(f) else open(f)}},onLongClick={if(!busy)toggle(f)}))
+                                    modifier=Modifier.combinedClickable(onClick={if(!busy){if(selected.isNotEmpty()) toggle(f) else open(f)}},onLongClick={showFileActions(f)}))
                                 HorizontalDivider()
                             }
                         }
