@@ -3,6 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val tkArm64Only = providers.gradleProperty("tkArm64").orNull == "true"
 android {
     namespace = "com.tk.dosyoneticisi"
     compileSdk = 35
@@ -10,7 +11,8 @@ android {
         applicationId = "com.tk.dosyoneticisi"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
+        versionCode = 6
+        if (tkArm64Only) ndk { abiFilters += "arm64-v8a" }
         versionName = "1.0.0"
     }
     val signingPath = System.getenv("TK_KEYSTORE_PATH")
