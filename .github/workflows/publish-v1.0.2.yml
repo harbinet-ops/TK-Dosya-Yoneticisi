@@ -1,0 +1,86 @@
+name: Publish v1.0.2 (one-time)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v1.0.2.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: tk-dosya-publish-v1.0.2
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Ensure release does not already exist
+        run: |
+          if gh release view v1.0.2 >/dev/null 2>&1; then
+            echo "v1.0.2 already exists. Refusing to overwrite."
+            exit 1
+          fi
+      - name: Download verified signed build
+        uses: actions/download-artifact@v4
+        with:
+          name: TK-Dosya-Yoneticisi-imzali-yayin-dosyalari
+          run-id: 51867525170
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/tk-publish
+      - name: Validate release contents and previous signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tk-publish"
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          m=json.loads(pathlib.Path('update.json').read_text())
+          assert (m['schemaVersion'],m['packageName'],m['versionName'],m['versionCode'],m['tag']) == (1,'com.tk.dosyoneticisi','1.0.2',8,'v1.0.2')
+          for key, variant in [('arm64','ARM64'),('universal','Universal')]:
+              a=m['apks'][key]
+              assert a['fileName'] == f'TK-Dosya-Yoneticisi-1.0.2-Build-8-{variant}.apk'
+              p=pathlib.Path(a['fileName'])
+              assert p.stat().st_size == a['sizeBytes']
+              h=hashlib.sha256()
+              with p.open('rb') as f:
+                  for block in iter(lambda: f.read(1024*1024),b''):
+                      h.update(block)
+              assert h.hexdigest() == a['sha256'].lower()
+          print('Manifest SHA-256 and sizes verified.')
+          PY
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/aapt" ]]; then
+            sdkmanager 'build-tools;35.0.0'
+          fi
+          mkdir -p "$RUNNER_TEMP/previous"
+          gh release download v1.0.1 --pattern 'TK-Dosya-Yoneticisi-1.0.1-Build-7-ARM64.apk' --dir "$RUNNER_TEMP/previous"
+          cert() {
+            "$tools/apksigner" verify --print-certs "$1" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p'
+          }
+          previous="$(cert "$RUNNER_TEMP/previous/TK-Dosya-Yoneticisi-1.0.1-Build-7-ARM64.apk")"
+          [[ "$previous" =~ ^[a-fA-F0-9]{64}$ ]]
+          for apk in TK-Dosya-Yoneticisi-1.0.2-Build-8-ARM64.apk TK-Dosya-Yoneticisi-1.0.2-Build-8-Universal.apk; do
+            [[ "$(cert "$apk")" == "$previous" ]]
+            badging="$("$tools/aapt" dump badging "$apk")"
+            grep -F "package: name='com.tk.dosyoneticisi' versionCode='8' versionName='1.0.2'" <<< "$badging"
+            if grep -q '^application-debuggable' <<< "$badging"; then exit 1; fi
+          done
+          echo 'Both APKs match the previous release signing certificate.'
+      - name: Create and publish exactly v1.0.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/tk-publish"
+          gh release create v1.0.2 \
+            TK-Dosya-Yoneticisi-1.0.2-Build-8-ARM64.apk \
+            TK-Dosya-Yoneticisi-1.0.2-Build-8-Universal.apk \
+            update.json \
+            --target 90249ee17dbccc25588e2e773772dfdf7a3b675d \
+            --title 'TK Dosya Yöneticisi v1.0.2' \
+            --notes $'- Uzun basmada dosya işlem menüsü (kes, kopyala, yapıştır, paylaş, ayrıntılar, ZIP).\n- Açık klasör ve arama sonuçlarında otomatik yenileme.\n- Mevcut görünüm ve 24 saatlik açılışta güncelleme kontrolü korunmuştur.' \
+            --draft
+          gh release edit v1.0.2 --draft=false --latest
+          gh release view v1.0.2 --json url,tagName,isDraft,assets
