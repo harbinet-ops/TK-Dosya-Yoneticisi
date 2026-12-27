@@ -33,19 +33,25 @@ for key, variant in [("arm64", "ARM64"), ("universal", "Universal")]:
     path = args.directory / name
     verification = subprocess.run(signer + ["verify", "--print-certs", str(path)],
                                   check=True, capture_output=True, text=True)
-    digests = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})",
-                         verification.stdout)
+    digests = {d.lower() for d in re.findall(
+        r"certificate SHA-256 digest:\s*([0-9a-fA-F]{64})(?:\s|$)", verification.stdout)}
     if len(digests) != 1:
         raise ValueError(f"Expected one verified signing certificate for {name}")
-    certs.add(digests[0].lower())
+    certs.update(digests)
     sha = hashlib.sha256()
     with path.open("rb") as source:
         for block in iter(lambda: source.read(1024 * 1024), b""):
             sha.update(block)
-    manifest["apks"][key] = {"fileName": name, "sizeBytes": path.stat().st_size,
-                             "sha256": sha.hexdigest()}
+    manifest["apks"][key] = {
+        "fileName": name,
+        "sizeBytes": path.stat().st_size,
+        "sha256": sha.hexdigest(),
+        "downloadUrl": ("https://github.com/harbinet-ops/TK-Dosya-Yoneticisi/"
+                        f"releases/download/v{args.version}/{name}"),
+    }
 if len(certs) != 1:
     raise ValueError("The two APK variants must use the same signing certificate.")
+manifest["signingCertificateSha256"] = next(iter(certs))
 output = args.directory / "update.json"
 output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 print(f"Manifest created: {output}; signing certificate SHA-256: {next(iter(certs))}")
