@@ -1,117 +1,46 @@
-name: One-time TK Store manifest compatibility repair
+name: Inspect existing TK Dosya release certificates
 on:
   push:
     branches: [repair-store-manifest-v1.0.2]
     paths: ['.github/workflows/repair-store-manifest-v1.0.2.yml']
 permissions:
-  contents: write
-concurrency:
-  group: repair-store-manifest-v1.0.2
-  cancel-in-progress: false
+  contents: read
 jobs:
-  repair:
-    if: github.repository == 'harbinet-ops/TK-Dosya-Yoneticisi'
+  inspect:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Verify existing release and both signed APKs
+      - name: Check the public certificates of all existing release generations
         shell: bash
         run: |
           set -euo pipefail
-          W="$RUNNER_TEMP/store-repair"
-          mkdir -p "$W/original" "$W/new" "$W/check"
-          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$W/before.json"
-          python3 - "$W/before.json" <<'PY'
-          import json,sys
-          r=json.load(open(sys.argv[1]))
-          assert r["id"]==497852652 and r["tag_name"]=="v1.0.2" and not r["draft"] and not r["prerelease"]
-          assert {a["name"] for a in r["assets"]}=={"TK-Dosya-Yoneticisi-1.0.2-Build-8-ARM64.apk","TK-Dosya-Yoneticisi-1.0.2-Build-8-Universal.apk","update.json"}
-          PY
-          gh release download v1.0.2 --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --pattern 'update.json' --dir "$W/original"
+          W="$RUNNER_TEMP/dosya-certificates"
+          mkdir -p "$W"
           BT="$(dirname "$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)")"
-          test -x "$BT/apksigner"
-          test -x "$BT/aapt"
-          python3 - "$W" "$BT" <<'PY'
+          for TAG in v1.0.0 v1.0.1 v1.0.2; do
+            mkdir -p "$W/$TAG"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*ARM64.apk' --pattern 'update.json' --dir "$W/$TAG"
+            if [[ "$TAG" == v1.0.2 ]]; then
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*Universal.apk' --dir "$W/$TAG"
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$W/$TAG/release.json"
+            python3 - "$W/$TAG" "$BT" <<'PY'
           import hashlib,json,pathlib,re,subprocess,sys
           w,bt=map(pathlib.Path,sys.argv[1:])
-          release=json.loads((w/"before.json").read_text())
-          assets={a["name"]:a for a in release["assets"]}
-          def sha(p):
-              with p.open("rb") as f:
-                  return hashlib.file_digest(f,"sha256").hexdigest()
-          def check(name):
-              p=w/"original"/name
-              assert p.stat().st_size==assets[name]["size"],name
-              assert "sha256:"+sha(p)==assets[name]["digest"],name
-              return p
-          old=json.loads(check("update.json").read_text())
-          assert old["schemaVersion"]==1 and old["packageName"]=="com.tk.dosyoneticisi"
-          assert old["versionName"]=="1.0.2" and old["versionCode"]==8 and old["tag"]=="v1.0.2"
-          pin="3bae27693f46918150ed8343ea4dc9df98e1471e589832cc6604cd602965b889"
-          for key,suffix,expected_abis in [
-              ("arm64","ARM64",{"arm64-v8a"}),
-              ("universal","Universal",{"arm64-v8a","armeabi-v7a","x86","x86_64"})]:
-              name=f"TK-Dosya-Yoneticisi-1.0.2-Build-8-{suffix}.apk"
-              p=check(name)
-              info=subprocess.check_output([str(bt/"apksigner"),"verify","--print-certs",str(p)],text=True)
-              certs=re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})",info)
-              assert len(certs)==1 and certs[0].lower()==pin, f"Store certificate mismatch: {name}"
-              badging=subprocess.check_output([str(bt/"aapt"),"dump","badging",str(p)],text=True)
-              assert "package: name='com.tk.dosyoneticisi' versionCode='8' versionName='1.0.2'" in badging
-              assert "application-debuggable" not in badging and "sdkVersion:'26'" in badging
-              import zipfile
-              with zipfile.ZipFile(p) as z:
-                  abis={n.split("/")[1] for n in z.namelist() if n.startswith("lib/") and n.endswith(".so")}
-              assert abis==expected_abis,(key,abis)
-              entry=old["apks"][key]
-              assert entry["fileName"]==name and entry["sizeBytes"]==p.stat().st_size and entry["sha256"].lower()==sha(p)
-              entry["downloadUrl"]=assets[name]["browser_download_url"]
-              print(f"Verified package, APK SHA-256, certificate, ABI and size: {name}")
-          old["published"]=True
-          old["signingCertificateSha256"]=pin
-          old["minSdk"]=26
-          old["appName"]="TK Dosya Yöneticisi"
-          old["releaseNotes"]=release.get("body") or ""
-          (w/"new"/"update.json").write_text(json.dumps(old,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
-          print("Both ABI-specific downloadUrl fields now present; legacy fileName fields preserved.")
+          obj=json.loads((w/"release.json").read_text())
+          assets={a["name"]:a for a in obj["assets"]}
+          manifest=(w/"update.json").read_bytes()
+          assert "sha256:"+hashlib.sha256(manifest).hexdigest()==assets["update.json"]["digest"]
+          print("Manifest",w.name,manifest.decode())
+          for apk in sorted(w.glob("*.apk")):
+              with apk.open("rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
+              assert "sha256:"+digest==assets[apk.name]["digest"] and apk.stat().st_size==assets[apk.name]["size"]
+              print("APK digest verified",apk.name)
+              v=subprocess.check_output([str(bt/"apksigner"),"verify","--print-certs",str(apk)],text=True)
+              print(v)
+              badging=subprocess.check_output([str(bt/"aapt"),"dump","badging",str(apk)],text=True)
+              print("\n".join(x for x in badging.splitlines() if x.startswith(("package:","sdkVersion:","native-code:","application-debuggable"))))
           PY
-      - name: Replace only update.json on the existing release
-        shell: bash
-        run: |
-          set -euo pipefail
-          W="$RUNNER_TEMP/store-repair"
-          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$W/now.json"
-          python3 - "$W" <<'PY'
-          import json,pathlib,sys
-          w=pathlib.Path(sys.argv[1])
-          b=json.loads((w/"before.json").read_text()); n=json.loads((w/"now.json").read_text())
-          def identity(r):
-              return (r["id"],r["tag_name"],r["draft"],r["prerelease"],sorted((a["id"],a["name"],a["size"],a["digest"]) for a in r["assets"]))
-          assert identity(b)==identity(n),"Release changed concurrently; abort"
-          PY
-          if ! gh release upload v1.0.2 "$W/new/update.json" --repo "$GITHUB_REPOSITORY" --clobber; then
-            echo "::warning::Upload failed; restoring original manifest if needed."
-            gh release upload v1.0.2 "$W/original/update.json" --repo "$GITHUB_REPOSITORY" --clobber
-            exit 1
-          fi
-          gh release download v1.0.2 --repo "$GITHUB_REPOSITORY" --pattern 'update.json' --dir "$W/check"
-          cmp "$W/new/update.json" "$W/check/update.json"
-          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$W/after.json"
-          python3 - "$W" <<'PY'
-          import hashlib,json,pathlib,sys
-          w=pathlib.Path(sys.argv[1]);b=json.loads((w/"before.json").read_text());a=json.loads((w/"after.json").read_text())
-          assert a["id"]==b["id"] and a["tag_name"]==b["tag_name"] and not a["draft"] and not a["prerelease"]
-          def apks(r):return sorted((x["id"],x["name"],x["size"],x["digest"]) for x in r["assets"] if x["name"].endswith(".apk"))
-          assert apks(a)==apks(b),"Existing APK assets changed"
-          u=next(x for x in a["assets"] if x["name"]=="update.json")
-          assert u["digest"]=="sha256:"+hashlib.sha256((w/"new"/"update.json").read_bytes()).hexdigest()
-          print("Existing release APK assets unchanged; verified updated manifest.")
-          PY
-          # The installed Store reads this exact public, unauthenticated address.
-          curl --fail --silent --show-error --location --retry 4 --retry-delay 2 \
-            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/update.json" -o "$W/check/public.json"
-          cmp "$W/new/update.json" "$W/check/public.json"
-          echo "Public latest update.json verified for TK Store installation."
+          done
