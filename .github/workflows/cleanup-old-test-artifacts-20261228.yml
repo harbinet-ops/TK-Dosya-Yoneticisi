@@ -1,0 +1,63 @@
+name: One-time cleanup of approved old test artifacts
+on:
+  push:
+    branches: [maintenance/cleanup-old-tests-20261228]
+    paths: ['.github/workflows/cleanup-old-test-artifacts-20261228.yml']
+permissions: {}
+jobs:
+  cleanup:
+    if: github.repository == 'harbinet-ops/TK-Dosya-Yoneticisi' && github.ref == 'refs/heads/maintenance/cleanup-old-tests-20261228'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Remove only explicitly approved artifact IDs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          expected_repo = "harbinet-ops/TK-Dosya-Yoneticisi"
+          if os.environ.get("GITHUB_REPOSITORY") != expected_repo:
+              sys.exit("Repository mismatch")
+          targets = json.loads("[{\"id\":17879894818,\"name\":\"TK-Dosya-Yoneticisi-1.0.0-Build-5-test\",\"created_at\":\"2026-12-25T23:57:25Z\",\"size_in_bytes\":117182848,\"run\":51867123997},{\"id\":17856905689,\"name\":\"TK-Dosya-Yoneticisi-1.0.0-Build-5-test\",\"created_at\":\"2026-12-25T15:17:11Z\",\"size_in_bytes\":117178032,\"run\":51805435368},{\"id\":17842748971,\"name\":\"TK-Dosya-Yoneticisi-1.0.0-Build-5-test\",\"created_at\":\"2026-12-25T10:52:59Z\",\"size_in_bytes\":117163097,\"run\":51773034829},{\"id\":17840828004,\"name\":\"TK-Dosya-Yoneticisi-1.0.0-Build-5-test\",\"created_at\":\"2026-12-25T10:01:02Z\",\"size_in_bytes\":117152124,\"run\":51766430924},{\"id\":17838348869,\"name\":\"TK-Dosya-Yoneticisi-1.0.0-Build-4-test\",\"created_at\":\"2026-12-25T09:16:20Z\",\"size_in_bytes\":47809114,\"run\":51760921936},{\"id\":17837380975,\"name\":\"TK-Dosya-Yoneticisi-1.0.0-Build-3-test\",\"created_at\":\"2026-12-25T08:41:24Z\",\"size_in_bytes\":47514826,\"run\":51756529832},{\"id\":17822927906,\"name\":\"TK-Dosya-Yoneticisi-1.0.0-test\",\"created_at\":\"2026-12-25T03:52:00Z\",\"size_in_bytes\":15715435,\"run\":51719795660},{\"id\":17879698618,\"name\":\"TK-Galeri-Build-5-model-karsilastirma\",\"created_at\":\"2026-12-25T23:54:55Z\",\"size_in_bytes\":647482,\"run\":51867123997},{\"id\":17855439465,\"name\":\"TK-Galeri-Build-5-model-karsilastirma\",\"created_at\":\"2026-12-25T15:15:10Z\",\"size_in_bytes\":647482,\"run\":51805435368},{\"id\":17844180069,\"name\":\"TK-Galeri-Build-5-model-karsilastirma\",\"created_at\":\"2026-12-25T10:49:56Z\",\"size_in_bytes\":647482,\"run\":51773034829},{\"id\":17840199177,\"name\":\"TK-Galeri-Build-5-model-karsilastirma\",\"created_at\":\"2026-12-25T09:55:58Z\",\"size_in_bytes\":647482,\"run\":51766430924}]")
+          protected = set([17879234402,17880188762])
+          def api_json(endpoint):
+              return json.loads(subprocess.check_output(["gh", "api", endpoint], text=True))
+          found = {}
+          page = 1
+          while True:
+              data = api_json(f"repos/{expected_repo}/actions/artifacts?per_page=100&page={page}")
+              for a in data["artifacts"]:
+                  found[a["id"]] = a
+              if len(data["artifacts"]) < 100:
+                  break
+              page += 1
+          if not protected.issubset(found):
+              sys.exit("Protected newest artifacts are missing; no deletes performed")
+          planned = []
+          for t in targets:
+              if t["id"] in protected:
+                  sys.exit("Protected ID in deletion list")
+              a = found.get(t["id"])
+              if a is None:
+                  print("Already absent:", t["id"])
+                  continue
+              if any(a[k] != t[k] for k in ("name","created_at","size_in_bytes")) or a["workflow_run"]["id"] != t["run"]:
+                  sys.exit("Artifact metadata changed; no deletes performed")
+              if not a["name"].endswith("-test") and not a["name"].endswith("-model-karsilastirma"):
+                  sys.exit("Unexpected artifact kind; no deletes performed")
+              planned.append(t)
+          for t in planned:
+              if t["id"] in protected:
+                  sys.exit("Protected artifact")
+              subprocess.run(["gh","api","--method","DELETE",f"repos/{expected_repo}/actions/artifacts/{t['id']}"], check=True)
+              print(f"Removed {t['id']} {t['name']}")
+          print(f"Removed {len(planned)} explicitly approved test artifacts; {sum(t['size_in_bytes'] for t in planned)} bytes.")
+          for i in protected:
+              api_json(f"repos/{expected_repo}/actions/artifacts/{i}")
+          print("Newest test artifacts verified.")
+          PY
