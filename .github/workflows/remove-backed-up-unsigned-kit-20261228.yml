@@ -1,0 +1,47 @@
+name: Remove one verified backed-up unsigned artifact
+on:
+  push:
+    branches: [maintenance/remove-backed-up-unsigned-kit-20261228]
+    paths: ['.github/workflows/remove-backed-up-unsigned-kit-20261228.yml']
+permissions: {}
+jobs:
+  cleanup:
+    if: github.repository == 'harbinet-ops/TK-Dosya-Yoneticisi' && github.ref == 'refs/heads/maintenance/remove-backed-up-unsigned-kit-20261228'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete backed-up archive only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          repo = "harbinet-ops/TK-Dosya-Yoneticisi"
+          if os.environ.get("GITHUB_REPOSITORY") != repo:
+              sys.exit("Repository mismatch")
+          target = json.loads("{\"id\":17879649207,\"name\":\"TK-Dosya-Yoneticisi-private-signing-kit\",\"digest\":\"sha256:64cb4e8e3181d5f966af80fd932761b71fecec34cb31b0d611a2eb789440d535\",\"size_in_bytes\":174821546,\"created_at\":\"2026-12-25T23:56:44Z\",\"run\":51867124027}")
+          protected = set([17880188762,17879603665,17879234402])
+          def api_json(endpoint):
+              return json.loads(subprocess.check_output(["gh","api",endpoint],text=True))
+          data = api_json(f"repos/{repo}/actions/artifacts?per_page=100")
+          found = {a["id"]:a for a in data["artifacts"]}
+          if not protected.issubset(found):
+              sys.exit("Protected current files missing; no deletion performed")
+          a = found.get(target["id"])
+          if a is None:
+              print("Backed-up artifact already absent")
+              sys.exit(0)
+          if target["id"] in protected or any(a[k] != target[k] for k in ("name","digest","size_in_bytes","created_at")) or a["workflow_run"]["id"] != target["run"]:
+              sys.exit("Metadata mismatch; no deletion performed")
+          # The exact digest was verified on both original download and saved private backup before authorization to delete.
+          subprocess.run(["gh","api","--method","DELETE",f"repos/{repo}/actions/artifacts/{target['id']}"],check=True)
+          data = api_json(f"repos/{repo}/actions/artifacts?per_page=100")
+          after = {a["id"] for a in data["artifacts"]}
+          if target["id"] in after or not protected.issubset(after):
+              sys.exit("Artifact verification failed")
+          print("Removed exactly the backed-up unsigned artifact; protected current archives remain.")
+          PY
