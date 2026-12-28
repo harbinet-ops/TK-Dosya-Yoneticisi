@@ -1,0 +1,61 @@
+name: One-time cleanup of explicitly approved historical artifacts
+on:
+  push:
+    branches: [maintenance/cleanup-current-artifacts-20261228]
+    paths: ['.github/workflows/cleanup-current-artifacts-20261228.yml']
+permissions: {}
+jobs:
+  cleanup:
+    if: github.repository == 'harbinet-ops/TK-Dosya-Yoneticisi' && github.ref == 'refs/heads/maintenance/cleanup-current-artifacts-20261228'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete only explicitly approved artifact IDs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          repo = "harbinet-ops/TK-Dosya-Yoneticisi"
+          if os.environ.get("GITHUB_REPOSITORY") != repo:
+              sys.exit("Repository mismatch")
+          targets = json.loads("[[17855698121,\"TK-Dosya-Yoneticisi-private-signing-kit\",\"2026-12-25T15:17:28Z\",174814702,51805435393],[17842589473,\"TK-Dosya-Yoneticisi-private-signing-kit\",\"2026-12-25T10:52:29Z\",174800483,51773060579],[17841813046,\"TK-Dosya-Yoneticisi-private-signing-kit\",\"2026-12-25T10:20:23Z\",112283095,51768721649]]")
+          protected = set([17880188762,17879649207,17879603665,17879234402])
+          def api_json(endpoint):
+              return json.loads(subprocess.check_output(["gh", "api", endpoint], text=True))
+          def list_artifacts():
+              found = {}
+              page = 1
+              while True:
+                  data = api_json(f"repos/{repo}/actions/artifacts?per_page=100&page={page}")
+                  for a in data["artifacts"]:
+                      found[a["id"]] = a
+                  if len(data["artifacts"]) < 100:
+                      return found
+                  page += 1
+          found = list_artifacts()
+          if not protected.issubset(found):
+              sys.exit("Protected newest artifact missing; no deletes performed")
+          planned = []
+          for aid, name, created_at, size_in_bytes, run in targets:
+              if aid in protected:
+                  sys.exit("Protected artifact in list")
+              a = found.get(aid)
+              if a is None:
+                  print("Already absent:", aid)
+                  continue
+              if (a["name"], a["created_at"], a["size_in_bytes"], a["workflow_run"]["id"]) != (name, created_at, size_in_bytes, run):
+                  sys.exit("Artifact metadata changed; no deletes performed")
+              planned.append((aid, name, created_at, size_in_bytes, run))
+          for aid, name, _, _, _ in planned:
+              subprocess.run(["gh", "api", "--method", "DELETE", f"repos/{repo}/actions/artifacts/{aid}"], check=True)
+              print("Removed", aid, name)
+          after = list_artifacts()
+          if not protected.issubset(after) or any(t[0] in after for t in planned):
+              sys.exit("Artifact verification failed")
+          print(f"Removed {len(planned)} approved historical artifacts; {sum(t[3] for t in planned)} bytes, retained newest artifacts.")
+          PY
